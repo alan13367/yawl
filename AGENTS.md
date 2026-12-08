@@ -79,6 +79,11 @@ Never spawn subagents if not explicitly requested by the user.
 - `src/tools/web.rs`: web tool facade with the shared HTTP agent, bounded body reads, cancellation, and untrusted-content delimiters
 - `src/tools/web/search.rs`, `web/fetch.rs`, `web/html.rs`: `web_search` arguments, the backend chain, page reading, and the result format; page fetch with inline limits and saved full pages; HTML-to-Markdown extraction with bounded concurrency. `web/test_support.rs` holds local HTTP test fixtures
 - `src/tools/web/search/duckduckgo.rs`, `search/backends.rs`, `search/pace.rs`, `search/cache.rs`, `search/quality.rs`, `search/passages.rs`: the DuckDuckGo page; SearXNG, Brave, and Firecrawl APIs; DuckDuckGo spacing and cooldowns shared across processes through a state file; the in-memory answer cache; result deduplication, domain filtering, and source spread; and BM25 passage selection for read pages
+- `src/tools/browser.rs`: the `browser` tool facade: its schema and `KeptPage`, the paused page a conversation keeps between calls and closes when its turn ends
+- `src/tools/browser/steps.rs`, `browser/run.rs`: argument parsing, which accepts what small models write only when its meaning is certain; and the step runner with its report
+- `src/tools/browser/connection.rs`, `browser/page.rs`, `browser/helpers.js`: the browser process with its DevTools messages over inherited pipes; loading, waiting, input, scripts, and screenshots; and the functions evaluated inside the page, in a world apart from the page's own variables
+- `src/tools/browser/site.rs`, `browser/log.rs`, `browser/keys.rs`: local files answered through request interception instead of a server, bounded console output, and key names
+- `src/tools/browser/find.rs`, `browser/install.rs`: browser discovery, and the pinned Chrome Headless Shell download with its checksums and zip reader. `browser/tests.rs` holds whole runs, which return early on machines without a browser
 - `src/subagent/manager.rs`: subagent capacity, execution, waiting, and delivery facade
 - `src/subagent/manager/capacity.rs`, `manager/execution.rs`, `manager/waiting.rs`, `manager/delivery.rs`, `manager/validation.rs`: admission and queueing, worker threads, blocking observers, deferred results, and input validation
 - `src/subagent/manager/format.rs`: snapshot and deferred-result presentation
@@ -110,7 +115,7 @@ Run `cargo fmt --all` after editing Rust. After making code changes, run `cargo 
 
 - Follow existing module boundaries and Rust naming conventions. Organize by responsibility, not by file size alone.
 - Keep `main.rs` a one-line call into the library, and keep library modules crate-private.
-- Keep `agent.rs`, `provider/mod.rs`, `config.rs`, `tui/mod.rs`, `tui/git.rs`, `tui/picker.rs`, `tui/commands.rs`, `tui/render.rs`, `tui/tool_view.rs`, `tools/mod.rs`, `tools/files.rs`, `tools/web.rs`, `subagent/manager.rs`, `onboarding.rs`, and `doctor.rs` as facades. Put implementation in their private child modules.
+- Keep `agent.rs`, `provider/mod.rs`, `config.rs`, `tui/mod.rs`, `tui/git.rs`, `tui/picker.rs`, `tui/commands.rs`, `tui/render.rs`, `tui/tool_view.rs`, `tools/mod.rs`, `tools/files.rs`, `tools/web.rs`, `tools/browser.rs`, `subagent/manager.rs`, `onboarding.rs`, and `doctor.rs` as facades. Put implementation in their private child modules.
 - Preserve established public paths when moving code. Re-export from the facade instead of forcing callers to follow the internal layout.
 - Prefer sibling visibility through `pub(super)` over widening internal APIs to `pub(crate)` or `pub`.
 - Prefer the standard library over a new dependency. Commit `Cargo.lock` when dependencies change.
@@ -119,7 +124,7 @@ Run `cargo fmt --all` after editing Rust. After making code changes, run `cargo 
 - Add a `// SAFETY:` comment to every `unsafe` block and keep its scope minimal.
 - Add focused tests for behavior changes. Preserve provider streaming, session replay, config merging, and terminal escape sanitization invariants.
 - Change session history or state only by recording an event; `SessionState::apply` is the only place an event takes effect, for live sessions and replay alike.
-- Send untrusted text to the terminal through `crate::text`, and run child processes through `tools::exec::run`. Build shell invocations with `tools::exec::shell_command`, build every ureq agent with `provider::cancellable_agent`, and canonicalize paths with `crate::paths::canonicalize`.
+- Send untrusted text to the terminal through `crate::text`, and run child processes through `tools::exec::run`. Background shells and the `browser` tool, which talk to a live child, start it in a `background::Group` instead. Build shell invocations with `tools::exec::shell_command`, build every ureq agent with `provider::cancellable_agent`, and canonicalize paths with `crate::paths::canonicalize`.
 - Keep OS-specific code in private `unix.rs` and `windows.rs` children selected with `#[cfg(unix)]` and `#[cfg(windows)]`, or in small paired functions, and keep the logic they share testable on every platform. Gate tests that need POSIX behavior with `#[cfg(unix)]`. Windows code must at least type-check for `x86_64-pc-windows-msvc`.
 - Define slash commands only in `tui/commands/table.rs`.
 - Advertise `web_search` and `web_fetch` in the system prompt only when the current registry actually contains those builtins, not merely when `web_browsing` is enabled in config.

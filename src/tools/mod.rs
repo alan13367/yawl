@@ -4,6 +4,7 @@
 //! just defined is usable on its next step. Custom tools never replace
 //! builtins; between custom tools, `./.yawl/tools` overrides `~/.yawl/tools`.
 
+pub(crate) mod browser;
 mod catalog;
 mod custom;
 pub mod exec;
@@ -44,6 +45,7 @@ fn capability(name: &str) -> Option<&'static str> {
         "edit_file" => "edit files",
         "web_search" => "search the web",
         "web_fetch" => "fetch web pages",
+        browser::TOOL_NAME => "test local pages in a headless browser",
         _ => return None,
     })
 }
@@ -106,8 +108,10 @@ pub(crate) fn is_private_tool_name(name: &str) -> bool {
     )
 }
 
-fn reserved_tool_name(web_browsing: bool, name: &str) -> bool {
-    RESERVED_TOOL_NAMES.contains(&name) || (web_browsing && WEB_TOOL_NAMES.contains(&name))
+fn reserved_tool_name(web_browsing: bool, browser: bool, name: &str) -> bool {
+    RESERVED_TOOL_NAMES.contains(&name)
+        || (web_browsing && WEB_TOOL_NAMES.contains(&name))
+        || (browser && name == browser::TOOL_NAME)
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolOutcome> {

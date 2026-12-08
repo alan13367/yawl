@@ -69,6 +69,7 @@ impl Config {
             brave_api_key: None,
             firecrawl_api_key: None,
             searxng_url: None,
+            browser: false,
             verify_command: None,
             subagents: false,
             max_subagents: DEFAULT_MAX_SUBAGENTS,
@@ -236,6 +237,9 @@ impl Config {
         }
         if let Some(value) = file.searxng_url {
             self.searxng_url = (!value.trim().is_empty()).then_some(value);
+        }
+        if let Some(value) = file.browser {
+            self.browser = value;
         }
         if let Some(value) = file.verify_command {
             self.verify_command = (!value.trim().is_empty()).then_some(value);
@@ -502,16 +506,19 @@ mod tests {
     fn web_defaults_and_overrides_are_validated() -> Result<(), Error> {
         let mut cfg = test_config();
         assert!(!cfg.web_browsing);
+        assert!(!cfg.browser);
         assert_eq!(cfg.web_search_provider, WebSearchProvider::DuckDuckGo);
         assert_eq!(cfg.web_fetch_max_chars, DEFAULT_WEB_FETCH_MAX_CHARS);
 
         cfg.apply(serde_json::from_value(json!({
             "web_browsing": true,
+            "browser": true,
             "web_search_provider": "brave",
             "web_fetch_max_chars": 12345,
             "brave_api_key": "$BRAVE_TEST_KEY"
         }))?)?;
         assert!(cfg.web_browsing);
+        assert!(cfg.browser);
         assert_eq!(cfg.web_search_provider, WebSearchProvider::Brave);
         assert_eq!(cfg.web_fetch_max_chars, 12_345);
         assert_eq!(cfg.brave_api_key.as_deref(), Some("$BRAVE_TEST_KEY"));

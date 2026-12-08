@@ -33,7 +33,9 @@ pub(super) use settings::{
     apply_config_change, notice_config_effect, reasoning, refresh_model_selection, settings,
     show_settings, show_usage, sync_display_settings,
 };
-use settings::{apply_reasoning_effort, interface_location, open_settings_location};
+use settings::{
+    apply_reasoning_effort, interface_location, offer_browser_download, open_settings_location,
+};
 pub(super) use table::{Command, busy_command, help, menu as command_menu, parse as parse_command};
 
 use crate::agent::Agent;
@@ -445,6 +447,22 @@ pub(super) fn activate_picker_action(
                 );
             }
         }
+        PickerAction::SetBrowser(enabled) => {
+            if apply_config_change(agent, ConfigChange::Browser(enabled), state)
+                && !offer_browser_download(agent.config(), state)
+            {
+                open_settings_location(
+                    agent,
+                    state,
+                    SettingsLocation {
+                        category: SettingsCategory::Web,
+                        item: SettingsItem::BrowserEnabled,
+                    },
+                );
+            }
+        }
+        PickerAction::DownloadBrowser => state.pending_browser_download = true,
+        PickerAction::SkipBrowserDownload => {}
         PickerAction::SetWebSearchProvider(provider) => {
             if apply_config_change(agent, ConfigChange::WebSearchProvider(provider), state) {
                 open_settings_location(

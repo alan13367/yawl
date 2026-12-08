@@ -42,6 +42,7 @@ const KNOWN_KEYS: &[&str] = &[
     "brave_api_key",
     "firecrawl_api_key",
     "searxng_url",
+    "browser",
     "verify_command",
     "subagents",
     "max_subagents",
@@ -765,6 +766,14 @@ fn cross_checks(
         if let Some(message) = missing {
             findings.push(warning("web search", message, None));
         }
+    }
+    if config.browser && crate::tools::browser::find(&config.home_dir).is_none() {
+        findings.push(warning(
+            "browser",
+            "browser is on, but no Chromium browser was found; run 'yawl --install-browser' to download one"
+                .into(),
+            None,
+        ));
     }
     let Some(model) = config.model.clone() else {
         findings.push(info(

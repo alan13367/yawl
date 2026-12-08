@@ -2,7 +2,8 @@
 //!
 //! The mechanics of signalling a process tree differ by platform: `unix` and
 //! `windows` each provide a `Group` that spawns the shell, reports whether
-//! any of its processes are alive, and stops them.
+//! any of its processes are alive, and stops them. The `browser` tool runs its
+//! browser in a `Group` too.
 
 use std::collections::VecDeque;
 use std::io::{self, Read};
@@ -19,9 +20,9 @@ mod unix;
 mod windows;
 
 #[cfg(unix)]
-use unix::Group;
+pub(crate) use unix::Group;
 #[cfg(windows)]
-use windows::Group;
+pub(crate) use windows::Group;
 
 const MAX_ACTIVE: usize = 8;
 const MAX_TRACKED: usize = 64;

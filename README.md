@@ -273,6 +273,31 @@ DuckDuckGo searches start at least 8 seconds apart across every Yawl process on 
 
 `web_fetch` retrieves HTTP(S) pages without JavaScript and converts HTML to Markdown. It returns up to `web_fetch_max_chars`, 20,000 by default, and saves longer pages for the model to read in sections. Web content is treated as untrusted input. Fetching is not network-sandboxed and can reach private addresses.
 
+## Headless browser
+
+`/settings browser on`, or Settings > Web, gives the model a `browser` tool that opens a page you are working on in headless Chromium, uses it, and sees it. It returns screenshots to models that accept images, the page's text and controls to those that do not, and to every model console output, uncaught errors, and failed requests.
+
+It drives Chromium directly, without Playwright or Node. Opening a page starts a browser with an empty profile, which takes a fraction of a second. The page then stays open for the rest of the turn, so the model can look at it, decide, and go on from there. If it edits a local file the page uses, the next call loads the page again first and says which file changed. The page's scripts are paused between calls; its clock, workers, and CSS animations are not. When the turn ends, or the model opens another page, the browser is closed, so nothing stays in memory while Yawl waits for you.
+
+| Argument | Meaning |
+| --- | --- |
+| `open` | An HTML file, a directory with an `index.html`, a `.js` file, or a `localhost` URL, loaded in a fresh browser with empty storage. Without it, the call goes on with the open page |
+| `steps` | Actions in order: `click`, `double_click`, `right_click`, `hover`, `drag` (`#card to #bin`), `scroll` (pixels at the mouse position), `fill` with `text` (also for lists), `check`, `uncheck`, `press` with an optional `hold` in milliseconds, `wait_for` (an element, or milliseconds), `eval`, which waits up to 30 seconds for a promise, and `screenshot` (`viewport`, `full`, or one element) |
+| `width`, `height` | The viewport, 1000 by 1000 pixels unless set. A step can change it, so one call can compare a phone and a desktop. Some vision models, such as Qwen, sometimes give positions on a scale of 0 to 1000 instead of in pixels, and at the default size both are the same |
+
+Mouse and keyboard steps send real input, so dragging, drawing, and held keys work as they do for a person. WebGL pages work too, on the GPU if there is one and otherwise in software, which is slower. `F5` and `Control+r` reload the page and keep its storage; `open` as a step goes to another page and keeps it too. Targets are a CSS selector, or `text=` followed by visible text (the prefix may be left out for an element's whole text); the mouse also takes a position in the viewport, such as `120,340`, and the result then names the element that was there. A step waits up to 5 seconds for its element, and the run stops at the first step that fails, which includes a click that something else would catch and a checkbox that does not change; a screenshot of a missing element shows the viewport instead. If a field ends up with something other than the given text, the result says what it has. Unknown or unclear arguments are errors rather than being ignored. Without steps, the tool returns a screenshot and an outline of the page; steps that only act end with the outline. A call ends after 90 seconds at most, and a page that logs without end is closed.
+
+Files need no web server. Yawl answers the page's requests itself at `http://yawl.localhost`, an address that exists only inside that browser, so ES modules, `fetch`, and workers behave as they do on a real site. The opened file's directory is the root, and anything not found there is looked up in the directories above it, up to the working directory. Hidden files such as `.env` are never served, because a page can load scripts from other sites; from a hidden directory, only what was opened is. Your home directory itself and those above it are left out too. For a project with a development server, the model starts it with a background `shell` command and opens its `localhost` URL. A local page can load resources from other hosts, but the run stops if it navigates to one.
+
+Yawl uses the browser named by `CHROME_PATH`, or else the first of these it finds: the one it downloaded, Playwright's headless shell, then an installed Chrome, Chromium, Brave, or Edge. If there is none, turning the setting on offers to download Chrome Headless Shell from Google, 105 to 132 MB depending on the system, to `~/.yawl/browser`. `yawl --install-browser` does the same from a script and turns the setting on. The version is fixed by each Yawl release and checked against a checksum; run the command again after upgrading Yawl to update it, or delete the directory to remove it.
+
+On Linux, Chromium may need system libraries that a minimal install lacks; the error names them. Some distributions, including Ubuntu 23.10 and later, and most containers do not allow Chromium's sandbox for a downloaded browser. Installing Chrome from its `.deb` or `.rpm` package and setting `CHROME_PATH` to it usually solves this. Where you accept running pages without the sandbox, point `CHROME_PATH` at an executable script instead:
+
+```sh
+#!/bin/sh
+exec /path/to/chrome-headless-shell --no-sandbox "$@"
+```
+
 ## Subagents
 
 Enable with `/settings subagents on`. Children share the working directory, run separate in-memory conversations, and cannot spawn further children. The main agent delegates substantial work by default, then blocks until every child settles before it continues.
@@ -293,6 +318,7 @@ Long reports are saved under `~/.yawl/artifacts/subagents/`, with a summary and 
 | `write_file` | Write a file, creating parent directories as needed |
 | `edit_file` | Replace exact text; repeated matches require `replace_all`. `edits` applies several replacements to one file, all or none |
 | `define_tool` | Save a custom tool for later steps and sessions |
+| `browser` | Test a local page or script, when the [headless browser](#headless-browser) is on |
 | `read_skill` | Load a skill's instructions |
 | `list_files`, `search_files`, `git_inspect` | File discovery and Git inspection for restricted children |
 

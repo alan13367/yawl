@@ -166,6 +166,8 @@ pub(super) struct ViewState {
     /// Plan phase of the running turn, which labels the composer.
     pub(super) plan_phase: Option<crate::agent::PlanPhase>,
     pub(super) pending_plan_implementation: bool,
+    /// Set when the user agreed to download a browser.
+    pub(super) pending_browser_download: bool,
     pub(super) question: Option<ActiveQuestion>,
     pub(super) pending_actions: std::collections::VecDeque<PickerAction>,
     pub(super) completions: Vec<Completion>,
@@ -244,6 +246,7 @@ impl ViewState {
             plan_draft: false,
             plan_phase: None,
             pending_plan_implementation: false,
+            pending_browser_download: false,
             question: None,
             pending_actions: std::collections::VecDeque::new(),
             completions: Vec::new(),
@@ -318,6 +321,7 @@ impl ViewState {
             ),
             plan_phase: None,
             pending_plan_implementation: false,
+            pending_browser_download: false,
             question: None,
             pending_actions: std::collections::VecDeque::new(),
             completions,
@@ -532,6 +536,9 @@ impl ViewState {
                     crate::error::truncate(&error, 80)
                 );
             }
+            Update::DownloadingBrowser(percent) => {
+                self.activity = format!("Downloading browser… {percent}%");
+            }
             Update::Compacting => {
                 self.transcript.mark_progress();
                 self.activity = "compacting conversation".into();
@@ -584,6 +591,8 @@ pub(super) enum Update {
         error: String,
     },
     Compacting,
+    /// Percentage of the browser download that is done.
+    DownloadingBrowser(u64),
     Compacted {
         replaced: usize,
     },

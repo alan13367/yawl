@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{
     CatalogCache, DEFINE_TOOL_NAME, GOAL_COMPLETE_TOOL_NAME, PLAN_COMPLETE_TOOL_NAME,
-    PLAN_IMPLEMENTED_TOOL_NAME, QuestionBroker, capability, custom, files, git, mode,
+    PLAN_IMPLEMENTED_TOOL_NAME, QuestionBroker, browser, capability, custom, files, git, mode,
     orchestration, output, planning_shell, reserved_tool_name, shell, skills, user_input, web,
 };
 use crate::background::BackgroundProcessManager;
@@ -33,6 +33,7 @@ pub(super) enum ToolImpl {
     EditFile,
     WebSearch,
     WebFetch,
+    Browser,
     GoalComplete,
     UserInput(QuestionBroker),
     PlanComplete,
@@ -137,6 +138,9 @@ pub struct Registry {
     pub(super) subagents: Option<orchestration::SubagentContext>,
     background: Option<BackgroundProcessManager>,
     web: Option<web::WebTools>,
+    /// The browser behind `browser`, when it is on and one was found.
+    browser: Option<std::path::PathBuf>,
+    browser_page: browser::KeptPage,
     /// Present once `define_tool` is advertised.
     toolsmith: Option<custom::Toolsmith>,
     planning_only: bool,
@@ -245,18 +249,30 @@ impl Registry {
         cache: &mut CatalogCache,
         background: Option<BackgroundProcessManager>,
     ) -> Registry {
+        let browser = config
+            .browser
+            .then(|| browser::find(&config.home_dir))
+            .flatten();
         let mut registry = Registry {
             output_directory: config.home_dir.join("artifacts/tool-output"),
-            entries: cache.builtins(config, background.is_some()),
+            entries: cache.builtins(config, background.is_some(), browser.is_some()),
             warnings: Vec::new(),
             skills: Arc::default(),
             subagents: None,
             background,
             web: config.web_browsing.then(|| web::WebTools::new(config)),
+            browser,
+            browser_page: browser::KeptPage::default(),
             toolsmith: None,
             planning_only: false,
             restricted: false,
         };
+        if config.browser && registry.browser.is_none() {
+            registry.warnings.push(
+                "the browser tool: no Chromium browser was found; run `yawl --install-browser` to download one"
+                    .into(),
+            );
+        }
         let (skills, warnings) = cache.skills(config);
         registry.warnings.extend(warnings);
         registry.skills = skills;
@@ -275,7 +291,7 @@ impl Registry {
             let (tools, warnings) = custom::scan_dir(&dir, scope, trusted, cache.manifests());
             registry.warnings.extend(warnings);
             for entry in tools {
-                if reserved_tool_name(config.web_browsing, &entry.spec.name) {
+                if reserved_tool_name(config.web_browsing, config.browser, &entry.spec.name) {
                     if let ToolImpl::Custom(tool) = &entry.imp {
                         registry.warnings.push(format!(
                             "{}: tool name '{}' is reserved by Yawl",
@@ -361,6 +377,11 @@ impl Registry {
         })
     }
 
+    /// Lets `browser` calls in later steps go on with the page `page` holds.
+    pub(crate) fn share_browser_page(&mut self, page: browser::KeptPage) {
+        self.browser_page = page;
+    }
+
     pub(crate) fn advertise_goal_complete(&mut self) {
         self.insert(mode::goal_complete_entry());
     }
@@ -418,6 +439,12 @@ impl Registry {
         self.entries
             .iter()
             .any(|entry| matches!(&entry.imp, ToolImpl::Subagent(_)))
+    }
+
+    pub(crate) fn is_custom(&self, name: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.spec.name == name && matches!(&entry.imp, ToolImpl::Custom(_)))
     }
 
     /// Names of the custom tools loaded from manifests, in scan order.
@@ -542,6 +569,12 @@ impl Registry {
             ToolImpl::EditFile => files::edit_file(&args),
             ToolImpl::WebSearch => web::execute(self.web.as_ref(), &args, true),
             ToolImpl::WebFetch => web::execute(self.web.as_ref(), &args, false),
+            ToolImpl::Browser => browser::execute(
+                self.browser.as_deref(),
+                &self.browser_page,
+                &args,
+                supports_images,
+            ),
             ToolImpl::GoalComplete => mode::non_empty_arg(&args, "result", GOAL_COMPLETE_TOOL_NAME),
             ToolImpl::UserInput(broker) => match user_input::parse_questions(&args)
                 .and_then(|questions| broker.ask(questions))
@@ -691,6 +724,47 @@ mod tests {
 
         enabled.retain_names(&["read_file".into()]);
         assert!(!enabled.has_web_tools());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn browser_is_offered_only_when_on_and_found() {
+        let root = temp_path("browser-tool");
+        let home_dir = root.join("home/.yawl");
+        write_manifest(
+            &home_dir.join("tools"),
+            "browser",
+            json!({"description": "custom browser", "command": "echo custom"}),
+        );
+        let mut config = registry_config(home_dir.clone(), root.join("project"));
+        let mut cache = CatalogCache::default();
+        let description = |registry: &Registry| {
+            let specs = registry.specs();
+            let spec = specs.iter().find(|spec| spec.name == "browser")?;
+            Some(spec.description.clone())
+        };
+        let off = Registry::scan(&config, &mut cache);
+        assert_eq!(description(&off).as_deref(), Some("custom browser"));
+
+        config.browser = true;
+        let on = Registry::scan(&config, &mut cache);
+        assert_eq!(description(&on).is_some(), on.browser.is_some());
+        assert_eq!(
+            on.warnings.iter().any(|w| w.contains("--install-browser")),
+            on.browser.is_none()
+        );
+
+        // A download during the session is picked up by the next step.
+        let shell = home_dir.join("browser/1.0/platform/chrome-headless-shell");
+        std::fs::create_dir_all(shell.parent().expect("parent")).expect("directory");
+        std::fs::write(&shell, "").expect("browser");
+        let installed = Registry::scan(&config, &mut cache);
+        let description = description(&installed).expect("the builtin is offered");
+        assert_ne!(
+            description, "custom browser",
+            "the builtin name is reserved"
+        );
+        std::fs::remove_dir_all(root).expect("cleanup");
     }
 
     #[test]

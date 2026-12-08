@@ -88,6 +88,8 @@ pub struct Config {
     pub firecrawl_api_key: Option<String>,
     /// SearXNG address stored in config, used when `SEARXNG_URL` is unset.
     pub searxng_url: Option<String>,
+    /// Whether the model may test local pages in a headless browser.
+    pub browser: bool,
     /// Shell command that must pass before a turn that changed files finishes.
     pub verify_command: Option<String>,
     /// Whether model-facing subagent orchestration tools are enabled.

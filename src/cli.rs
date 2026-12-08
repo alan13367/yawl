@@ -38,6 +38,7 @@ Inspection (add --json for machine-readable output):
       --list-tools            List builtin and custom tools
 
 Integration:
+      --install-browser       Download a headless browser and let the model test local pages
       --print-skill           Print the skill that teaches other agent harnesses to use yawl
       --install-skill TARGET  Install that skill for claude, codex, opencode, agents, all, or a directory
 
@@ -82,6 +83,7 @@ pub(super) struct Cli {
     pub(super) list_agents: bool,
     pub(super) check: bool,
     pub(super) refresh: bool,
+    pub(super) install_browser: bool,
     pub(super) print_skill: bool,
     pub(super) install_skill: Option<String>,
     pub(super) trust_project: bool,
@@ -158,6 +160,7 @@ pub(super) fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Cli, 
             "--list-agents" => cli.list_agents = true,
             "--check" => cli.check = true,
             "--refresh" => cli.refresh = true,
+            "--install-browser" => cli.install_browser = true,
             "--print-skill" => cli.print_skill = true,
             "--install-skill" => cli.install_skill = Some(value("a target")?),
             "--trust-project" => cli.trust_project = true,
@@ -207,6 +210,7 @@ fn validate(cli: &Cli) -> Result<(), String> {
         ("--list-sessions", cli.list_sessions),
         ("--list-agents", cli.list_agents),
         ("--check", cli.check),
+        ("--install-browser", cli.install_browser),
         ("--print-skill", cli.print_skill),
         ("--install-skill", cli.install_skill.is_some()),
         ("--login", cli.login.is_some()),
@@ -238,7 +242,12 @@ fn validate(cli: &Cli) -> Result<(), String> {
     if let Some(option) = turn_option(cli) {
         return Err(format!("{option} cannot be used with {action}"));
     }
-    if cli.model.is_some() && matches!(action, "--print-skill" | "--install-skill") {
+    if cli.model.is_some()
+        && matches!(
+            action,
+            "--install-browser" | "--print-skill" | "--install-skill"
+        )
+    {
         return Err(format!("--model cannot be used with {action}"));
     }
     if cli.format.is_machine() && action == "--print-skill" {
@@ -338,6 +347,15 @@ mod tests {
         assert!(parse(&["--doctor", "-m", "openai:gpt-4o"]).is_err());
         assert!(parse(&["--doctor", "prompt"]).is_err());
         assert!(parse(&["--doctor", "--json"]).is_err());
+    }
+
+    #[test]
+    fn installs_a_browser_on_its_own() {
+        let cli = parse(&["--install-browser", "--json"]).expect("it should parse");
+        assert!(cli.install_browser);
+        assert!(parse(&["--install-browser", "prompt"]).is_err());
+        assert!(parse(&["--install-browser", "--print-skill"]).is_err());
+        assert!(parse(&["--install-browser", "-m", "openai:gpt-4o"]).is_err());
     }
 
     #[test]

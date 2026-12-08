@@ -300,6 +300,14 @@ pub(in crate::tui) fn settings_category_picker_from(
                     location: location(SettingsItem::SearxngUrl),
                 },
             },
+            PickerItem {
+                label: "Headless browser".into(),
+                description: format!(
+                    "{} · Let the model test local pages · Enter to toggle",
+                    on_off(config.browser)
+                ),
+                action: PickerAction::SetBrowser(!config.browser),
+            },
         ],
         SettingsCategory::Subagents => vec![
             PickerItem {
@@ -406,6 +414,32 @@ fn web_search_provider_label(provider: WebSearchProvider) -> &'static str {
         WebSearchProvider::Firecrawl => "Firecrawl",
         WebSearchProvider::Brave => "Brave",
         WebSearchProvider::SearXng => "SearXNG",
+    }
+}
+
+pub(in crate::tui) fn browser_download_picker() -> Picker {
+    Picker {
+        title: "No Chromium browser found".into(),
+        hint: "↑/↓ move  Enter choose  Esc not now".into(),
+        items: vec![
+            PickerItem {
+                label: "Download Chrome Headless Shell".into(),
+                description: format!(
+                    "About {} MB from Google, kept in ~/.yawl/browser",
+                    crate::tools::browser::DOWNLOAD_MB
+                ),
+                action: PickerAction::DownloadBrowser,
+            },
+            PickerItem {
+                label: "Not now".into(),
+                description: "Or run `yawl --install-browser` later".into(),
+                action: PickerAction::SkipBrowserDownload,
+            },
+        ],
+        selected: 0,
+        editing: None,
+        filter: None,
+        parent: None,
     }
 }
 
@@ -585,6 +619,7 @@ fn settings_items(category: SettingsCategory) -> &'static [SettingsItem] {
             SettingsItem::BraveApiKey,
             SettingsItem::FirecrawlApiKey,
             SettingsItem::SearxngUrl,
+            SettingsItem::BrowserEnabled,
         ],
         SettingsCategory::Subagents => &[
             SettingsItem::SubagentsEnabled,

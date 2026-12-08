@@ -11,8 +11,8 @@ use super::turn::TurnMode;
 
 /// Runs per turn, so a failure the model cannot fix still ends the turn.
 const MAX_VERIFY_RUNS: u32 = 3;
-/// Tools that cannot change files. Anything else, such as a shell command, a
-/// custom tool, or a subagent, might have, so Git is asked.
+/// Builtin tools that cannot change files. Anything else, such as a shell
+/// command, a custom tool, or a subagent, might have, so Git is asked.
 const READ_ONLY_TOOLS: &[&str] = &[
     "read_file",
     "read_skill",
@@ -21,6 +21,7 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "git_inspect",
     "web_search",
     "web_fetch",
+    "browser",
     "shell_list",
     "shell_output",
     crate::tools::USER_INPUT_TOOL_NAME,
@@ -94,11 +95,12 @@ impl Conversation {
         }
     }
 
-    /// Notes what a finished tool call could have changed.
-    pub(super) fn note_tool_ran(&mut self, name: &str, args: &str, is_error: bool) {
+    /// Notes what a finished tool call could have changed. A `custom` tool may
+    /// have the name of a builtin that is off.
+    pub(super) fn note_tool_ran(&mut self, name: &str, args: &str, custom: bool, is_error: bool) {
         if let Some(path) = crate::checkpoint::mutating_tool_path(name, args) {
             self.verify.wrote_files |= !is_error && !is_document(&path);
-        } else if !READ_ONLY_TOOLS.contains(&name) {
+        } else if custom || !READ_ONLY_TOOLS.contains(&name) {
             self.verify.may_have_written = true;
         }
     }

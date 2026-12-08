@@ -8,17 +8,19 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{
-    Arc, OnceLock,
+    Arc, Mutex, OnceLock, PoisonError,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    ERROR_BROKEN_PIPE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
@@ -199,11 +201,16 @@ impl Job {
 /// threads and resumed. (`raw_attribute` with `PROC_THREAD_ATTRIBUTE_JOB_LIST`
 /// would avoid this, but it is still unstable in std.) If anything fails after
 /// the spawn, the child is killed and the error returned.
-pub(crate) fn spawn_in_job(command: &mut Command) -> io::Result<(Child, Job)> {
+///
+/// The child can use `handles` under the same numbers.
+pub(crate) fn spawn_in_job(
+    command: &mut Command,
+    handles: &[BorrowedHandle<'_>],
+) -> io::Result<(Child, Job)> {
     isolate_from_terminal(command);
     command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     let job = Job::new()?;
-    let mut child = command.spawn()?;
+    let mut child = spawn_inheriting(command, handles)?;
     if let Err(error) = job
         .assign(&child)
         .and_then(|()| resume_main_thread(child.id()))
@@ -214,6 +221,29 @@ pub(crate) fn spawn_in_job(command: &mut Command) -> io::Result<(Child, Job)> {
         return Err(error);
     }
     Ok((child, job))
+}
+
+/// Starts `command` with `handles` inheritable.
+///
+/// Windows gives every inheritable handle to any process that starts, and one
+/// that got another's pipe would keep it open. So only one process starts at a
+/// time, and the handles are inheritable only while theirs does.
+fn spawn_inheriting(command: &mut Command, handles: &[BorrowedHandle<'_>]) -> io::Result<Child> {
+    static STARTING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+    let inherit = |flag| {
+        handles.iter().try_for_each(|handle| {
+            // SAFETY: The borrowed handle is open for the call, which only
+            // changes whether child processes inherit it.
+            match unsafe { SetHandleInformation(raw(handle), HANDLE_FLAG_INHERIT, flag) } {
+                0 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        })
+    };
+    let child = inherit(HANDLE_FLAG_INHERIT).and_then(|()| command.spawn());
+    let _ = inherit(0);
+    child
 }
 
 /// Resumes the one thread of the suspended process `pid`.
@@ -271,7 +301,7 @@ pub(super) fn run(mut cmd: Command, options: RunOptions<'_>) -> io::Result<ExecR
     })
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
-    let (mut child, job) = spawn_in_job(&mut cmd)?;
+    let (mut child, job) = spawn_in_job(&mut cmd, &[])?;
 
     let stdin = child.stdin.take();
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
@@ -434,7 +464,7 @@ mod tests {
     #[test]
     fn a_job_reports_and_kills_its_processes() -> io::Result<()> {
         let mut command = shell_command("sleep 30", None)?;
-        let (mut child, job) = spawn_in_job(&mut command)?;
+        let (mut child, job) = spawn_in_job(&mut command, &[])?;
         assert!(job.active_processes()? >= 1);
         job.terminate()?;
         child.wait()?;

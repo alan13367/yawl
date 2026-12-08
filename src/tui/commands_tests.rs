@@ -35,6 +35,32 @@ fn goal_submission_expands_long_pastes_for_the_agent() {
 }
 
 #[test]
+fn turning_the_browser_on_without_one_offers_the_download() {
+    let root = crate::test_support::unique_temp_dir("tui-browser-setting");
+    let mut agent = super::test_support::agent_in(&root);
+    let mut state = ViewState::from_agent(&agent);
+    // A browser installed on this machine is found from any home directory.
+    let missing = crate::tools::browser::find(&agent.config().home_dir).is_none();
+
+    assert!(settings(&mut agent, "browser on", &mut state));
+    assert!(agent.config().browser);
+    assert_eq!(state.picker.is_some(), missing);
+
+    super::commands::activate_picker_action(
+        &mut agent,
+        &mut state,
+        super::picker::PickerAction::DownloadBrowser,
+    );
+    assert!(state.pending_browser_download);
+
+    state.picker = None;
+    assert!(settings(&mut agent, "browser off", &mut state));
+    assert!(!agent.config().browser);
+    assert!(state.picker.is_none());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn direct_web_settings_apply_and_validate() {
     let root = crate::test_support::unique_temp_dir("tui-web-settings");
     let mut agent = super::test_support::agent_in(&root);

@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
 /// A background shell's process group, identified by the shell's pid.
-pub(super) struct Group(u32);
+pub(crate) struct Group(u32);
 
 impl Group {
     /// Starts `command` as the leader of a new session and process group.
-    pub(super) fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
+    pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
         let child = crate::tools::exec::isolate_from_terminal(command).spawn()?;
         let group = Self(child.id());
         Ok((child, group))
@@ -51,7 +51,7 @@ impl Group {
     }
 
     /// Kills the group at once and reaps the shell.
-    pub(super) fn kill(&self, child: &mut Child) {
+    pub(crate) fn kill(&self, child: &mut Child) {
         self.signal(libc::SIGKILL);
         let _ = child.wait();
     }

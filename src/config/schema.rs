@@ -52,6 +52,7 @@ pub(super) struct ConfigFile {
     pub(super) brave_api_key: Option<String>,
     pub(super) firecrawl_api_key: Option<String>,
     pub(super) searxng_url: Option<String>,
+    pub(super) browser: Option<bool>,
     pub(super) verify_command: Option<String>,
     pub(super) subagents: Option<bool>,
     pub(super) max_subagents: Option<usize>,

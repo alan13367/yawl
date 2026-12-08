@@ -14,7 +14,7 @@ use crate::subagent::AgentPreset;
 use crate::subagent::presets::DiscoveryCache as PresetsCache;
 
 use super::custom::ManifestCache;
-use super::{ToolEntry, files, shell, web};
+use super::{ToolEntry, browser, files, shell, web};
 
 /// Caches the registry catalogs that would otherwise be rebuilt on every
 /// model step: custom tool manifests, skills, subagent presets, and the
@@ -38,6 +38,7 @@ struct InvocableSkills {
 struct BuiltinsCache {
     background: bool,
     web_provider: Option<WebSearchProvider>,
+    browser: bool,
     entries: Vec<Arc<ToolEntry>>,
 }
 
@@ -77,21 +78,29 @@ impl CatalogCache {
     }
 
     /// The builtin entries for the current background/web configuration.
-    pub(super) fn builtins(&mut self, config: &Config, background: bool) -> Vec<Arc<ToolEntry>> {
+    /// `browser` says whether one was found for the `browser` tool.
+    pub(super) fn builtins(
+        &mut self,
+        config: &Config,
+        background: bool,
+        browser: bool,
+    ) -> Vec<Arc<ToolEntry>> {
         let web_provider = config.web_browsing.then_some(config.web_search_provider);
         if let Some(cache) = &self.builtins
             && cache.background == background
             && cache.web_provider == web_provider
+            && cache.browser == browser
         {
             return cache.entries.clone();
         }
-        let entries = build_builtins(config, background)
+        let entries = build_builtins(config, background, browser)
             .into_iter()
             .map(Arc::new)
             .collect::<Vec<_>>();
         self.builtins = Some(BuiltinsCache {
             background,
             web_provider,
+            browser,
             entries: entries.clone(),
         });
         entries
@@ -123,11 +132,14 @@ impl CatalogCache {
     }
 }
 
-fn build_builtins(config: &Config, background: bool) -> Vec<ToolEntry> {
+fn build_builtins(config: &Config, background: bool, browser: bool) -> Vec<ToolEntry> {
     let mut entries = vec![shell::entry(background)];
     entries.extend(files::builtin_entries());
     if config.web_browsing {
         entries.extend(web::WebTools::entries(config.web_search_provider));
+    }
+    if browser {
+        entries.push(browser::entry());
     }
     if background {
         entries.extend(shell::background_entries());
@@ -153,8 +165,8 @@ mod tests {
         let mut config = config(&root);
         let mut cache = CatalogCache::default();
 
-        let first = cache.builtins(&config, false);
-        let second = cache.builtins(&config, false);
+        let first = cache.builtins(&config, false, false);
+        let second = cache.builtins(&config, false, false);
         assert_eq!(first.len(), second.len());
         for (left, right) in first.iter().zip(&second) {
             assert!(
@@ -164,11 +176,11 @@ mod tests {
         }
 
         config.web_browsing = true;
-        let web = cache.builtins(&config, false);
+        let web = cache.builtins(&config, false, false);
         assert!(web.iter().any(|entry| entry.spec.name == "web_fetch"));
         assert!(!first.iter().any(|entry| entry.spec.name == "web_fetch"));
 
-        let background = cache.builtins(&config, true);
+        let background = cache.builtins(&config, true, false);
         assert!(
             background
                 .iter()

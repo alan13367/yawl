@@ -146,6 +146,28 @@ pub(super) fn render_call(
             ),
             Tone::Header,
         )],
+        "browser" => {
+            let steps = args
+                .and_then(|args| args.get("steps"))
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let steps = match steps {
+                0 => String::new(),
+                1 => "  \u{b7}  1 step".to_string(),
+                steps => format!("  \u{b7}  {steps} steps"),
+            };
+            vec![ToolLine::new(
+                format!(
+                    "Browser  \u{b7}  {}{steps}{status}",
+                    match (args, string_arg(args, "open")) {
+                        (_, Some(open)) => display_path(open),
+                        (Some(_), None) => "open page".into(),
+                        (None, None) => "?".into(),
+                    }
+                ),
+                Tone::Header,
+            )]
+        }
         "write_file" => {
             let path = display_path(string_arg(args, "path").unwrap_or("?"));
             let mut call = vec![ToolLine::new(format!("write {path}{status}"), Tone::Header)];

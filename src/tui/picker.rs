@@ -23,8 +23,8 @@ pub(super) use models::{
 pub(super) use render::render_picker;
 
 pub(super) use settings::{
-    color_picker, open_settings_picker, selection_color_picker, settings_category_picker,
-    settings_category_picker_from, settings_item_index, settings_picker,
+    browser_download_picker, color_picker, open_settings_picker, selection_color_picker,
+    settings_category_picker, settings_category_picker_from, settings_item_index, settings_picker,
     web_search_provider_picker,
 };
 pub(super) use status_bar::{
@@ -128,6 +128,7 @@ pub(super) enum SettingsItem {
     BraveApiKey,
     FirecrawlApiKey,
     SearxngUrl,
+    BrowserEnabled,
     SubagentsEnabled,
     MaxSubagents,
     SubagentModel,
@@ -287,6 +288,10 @@ pub(super) enum PickerAction {
     SetAutoCompact(bool),
     SetWebBrowsing(bool),
     SetWebSearchFallback(bool),
+    SetBrowser(bool),
+    DownloadBrowser,
+    /// Leave the `browser` tool on without a browser for now.
+    SkipBrowserDownload,
     SetSubagents(bool),
     SendQueued(usize),
     ApplyQueued {

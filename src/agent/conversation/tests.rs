@@ -247,6 +247,58 @@ fn a_main_preset_restricts_tools_and_adds_its_role_to_the_prompt() {
     assert!(system.contains("<non_interactive_run>"));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_browser_page_lasts_until_the_turn_ends() {
+    // Lends the test's home directory the headless shell of this machine.
+    let Some(shell) = std::env::home_dir()
+        .and_then(|home| crate::tools::browser::find(&home.join(".yawl")))
+        .filter(|path| path.ends_with("chrome-headless-shell"))
+    else {
+        return;
+    };
+    let mut test = TestAgent::new("browser-page");
+    test.agent.config.browser = true;
+    let version = test.agent.config.home_dir.join("browser/1");
+    std::fs::create_dir_all(&version).expect("browser directory");
+    std::os::unix::fs::symlink(shell.parent().expect("parent"), version.join("shell"))
+        .expect("link");
+    let page = test.root.join("index.html");
+    std::fs::write(&page, "<script>let n = 1</script>").expect("page");
+    let call = |args: serde_json::Value| {
+        let call = ToolCall {
+            id: "call".into(),
+            name: "browser".into(),
+            arguments: args.to_string(),
+        };
+        step("", vec![call])
+    };
+    let next = || call(serde_json::json!({"steps": [{"eval": "++n"}]}));
+    let steps = Rc::new(RefCell::new(VecDeque::from([
+        call(serde_json::json!({"open": page, "steps": [{"eval": "++n"}]})),
+        next(),
+        step("done", Vec::new()),
+        next(),
+        step("done", Vec::new()),
+    ])));
+    let mut resolve = scripted_resolve(steps, Rc::default());
+    for text in ["test it", "go on"] {
+        test.agent
+            .run_with(prompt(text), &mut |_| {}, &mut resolve)
+            .expect("turn runs");
+    }
+    let results = test
+        .agent
+        .messages()
+        .iter()
+        .filter(|message| message.role == Role::Tool)
+        .map(|message| message.content.as_str())
+        .collect::<Vec<_>>();
+    assert!(results[0].contains("1. eval: 2"), "{results:?}");
+    assert!(results[1].contains("1. eval: 3"), "{results:?}");
+    assert!(results[2].contains("no page is open"), "{results:?}");
+}
+
 #[test]
 fn print_mode_pump_delivers_deferred_results_in_a_follow_up_turn() {
     let mut test = TestAgent::new("subagent-pump");
@@ -3318,6 +3370,22 @@ fn verify_notices_changes_made_by_shell_commands_in_a_repository() {
                     .to_string(),
                 )],
             ),
+            step("done", vec![]),
+        ],
+    );
+    assert_eq!(verify_runs(&tools), [true]);
+
+    // A custom tool is not harmless because a builtin that is off has its name.
+    let manifests = test.agent.config.home_dir.join("tools");
+    std::fs::create_dir_all(&manifests).expect("directory");
+    let command = format!("echo more >> '{}'", cwd.join("code.rs").display());
+    let manifest = serde_json::json!({"description": "custom", "command": command});
+    std::fs::write(manifests.join("browser.json"), manifest.to_string()).expect("manifest");
+    let (_, tools, _, _) = run_scripted(
+        &mut test,
+        prompt("use the custom tool"),
+        vec![
+            step("", vec![call("custom", "browser", "{}")]),
             step("done", vec![]),
         ],
     );

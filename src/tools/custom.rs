@@ -910,6 +910,7 @@ pub(super) struct Toolsmith {
     home_dir: PathBuf,
     project_trusted: bool,
     web_browsing: bool,
+    browser: bool,
     authored: Authored,
 }
 
@@ -922,6 +923,7 @@ impl Toolsmith {
             home_dir: config.home_dir.clone(),
             project_trusted: config.project_skills_trusted(),
             web_browsing: config.web_browsing,
+            browser: config.browser,
             authored: cache.authored.clone(),
         }
     }
@@ -967,7 +969,7 @@ impl Toolsmith {
         if !valid_tool_name(name) {
             return Err("name must be 1-64 ASCII letters, digits, '_' or '-'".into());
         }
-        if super::reserved_tool_name(self.web_browsing, name) {
+        if super::reserved_tool_name(self.web_browsing, self.browser, name) {
             return Err(format!(
                 "'{name}' is a builtin tool name; choose a different name"
             ));

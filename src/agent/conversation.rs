@@ -151,6 +151,8 @@ pub(crate) struct Conversation {
     questions: QuestionBroker,
     /// What the current turn changed, for `verify_command`.
     verify: verify::VerifyState,
+    /// The page `browser` keeps open during a turn.
+    browser_page: crate::tools::browser::KeptPage,
 }
 
 impl Conversation {
@@ -206,6 +208,7 @@ impl Conversation {
             plan_ready_this_turn: false,
             unfinished_mode: None,
             verify: verify::VerifyState::default(),
+            browser_page: Default::default(),
             catalog_cache: CatalogCache::default(),
             reported_warnings: Default::default(),
             cancellation: CancellationToken::default(),
@@ -562,6 +565,7 @@ impl Conversation {
                 ),
             },
         };
+        registry.share_browser_page(self.browser_page.clone());
         // A preset allowlist is the whole tool set; it gains no tools here.
         if self.child.is_none() && !registry.is_restricted() {
             if self.questions.is_enabled() {

@@ -175,7 +175,9 @@ pub(in crate::tui) fn loading_label(activity: &str) -> Option<&str> {
         "loading skill" => Some("Loading skill…"),
         "compacting conversation" => Some("Compacting conversation…"),
         "canceling turn" => Some("Canceling turn…"),
-        other if other.starts_with("attempt") => Some(other),
+        other if other.starts_with("attempt") || other.starts_with("Downloading browser") => {
+            Some(other)
+        }
         _ => None,
     }
 }

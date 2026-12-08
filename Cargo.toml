@@ -15,6 +15,10 @@ base64 = "0.23"
 ureq = { version = "~3.5", features = ["charset"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Both are already in the dependency tree through ureq and rustls, so they add
+# no crates. They unpack and check the browser that `--install-browser` fetches.
+flate2 = "1"
+ring = "0.17"
 scraper = { version = "0.27", default-features = false }
 unicode-width = { version = "0.2", default-features = false }
 unicode-segmentation = "1"

@@ -36,6 +36,7 @@ pub(crate) enum ConfigChange {
     BraveApiKey(Option<String>),
     FirecrawlApiKey(Option<String>),
     SearxngUrl(Option<String>),
+    Browser(bool),
     Subagents(bool),
     MaxSubagents(usize),
     SubagentModel(String),
@@ -299,6 +300,7 @@ impl ConfigChange {
                 insert_root(root, "compact_threshold", json!(threshold))
             }
             Self::WebBrowsing(enabled) => insert_root(root, "web_browsing", json!(enabled)),
+            Self::Browser(enabled) => insert_root(root, "browser", json!(enabled)),
             Self::WebSearchProvider(provider) => {
                 insert_root(root, "web_search_provider", json!(provider.as_str()))
             }
@@ -460,6 +462,7 @@ impl ConfigChange {
             Self::AutoCompact(enabled) => config.auto_compact == *enabled,
             Self::CompactThreshold(threshold) => config.compact_threshold == *threshold,
             Self::WebBrowsing(enabled) => config.web_browsing == *enabled,
+            Self::Browser(enabled) => config.browser == *enabled,
             Self::WebSearchProvider(provider) => config.web_search_provider == *provider,
             Self::WebSearchFallback(enabled) => config.web_search_fallback == *enabled,
             Self::WebFetchMaxChars(limit) => config.web_fetch_max_chars == *limit,

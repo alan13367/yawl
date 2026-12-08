@@ -15,6 +15,35 @@ use crate::session::Session;
 /// How long saved tool output stays for resumed sessions to read.
 const TOOL_OUTPUT_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
 
+/// `--install-browser`: downloads a browser and turns the `browser` tool on.
+fn install_browser(config: &Config, machine: bool) -> Result<(), Error> {
+    let show_progress = !machine && io::stderr().is_terminal();
+    let installed = crate::tools::browser::install(&config.home_dir, &mut |percent| {
+        if show_progress {
+            eprint!("\rDownloading Chrome Headless Shell: {percent}%");
+        }
+    });
+    if show_progress {
+        eprintln!();
+    }
+    let path = installed.map_err(|error| {
+        if crate::interrupted() {
+            Error::Interrupted
+        } else {
+            Error::Invalid(error)
+        }
+    })?;
+    config.change_global(crate::config::ConfigChange::Browser(true))?;
+    if machine {
+        let installed = serde_json::json!({ "installed": [path] });
+        println!("{}", crate::text::json_line(&installed));
+    } else {
+        println!("installed {}", path.display());
+        println!("The browser tool is on. Turn it off with /settings browser off.");
+    }
+    Ok(())
+}
+
 /// Runs the `yawl` command line and exits with its status.
 pub fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -94,6 +123,11 @@ fn run(args: Vec<String>) -> Result<i32, Box<dyn std::error::Error>> {
                 ))));
             }
         }
+        return Ok(0);
+    }
+    if cli.install_browser {
+        crate::install_interrupt_handler()?;
+        install_browser(&config, machine)?;
         return Ok(0);
     }
     let stdin_is_terminal = io::stdin().is_terminal();

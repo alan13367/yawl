@@ -1001,7 +1001,12 @@ fn settings_picker_categories_and_items_keep_their_action_contracts() {
     let context = settings_category_picker(&agent, SettingsCategory::Context, 0);
     assert_eq!(context.items[0].label, "Automatic compaction");
     let web = settings_category_picker(&agent, SettingsCategory::Web, 0);
-    assert_eq!(web.items.len(), 7);
+    assert_eq!(web.items.len(), 8);
+    assert_eq!(web.items[7].label, "Headless browser");
+    assert!(matches!(
+        web.items[7].action,
+        PickerAction::SetBrowser(true)
+    ));
     assert_eq!(web.items[0].label, "Web browsing");
     assert_eq!(web.items[1].label, "Search provider");
     assert_eq!(web.items[1].description, "DuckDuckGo · Enter to choose");

@@ -245,6 +245,8 @@ impl Conversation {
             }
         };
         let result = self.drive_turn(input, resuming, mode, sink, resolve_provider);
+        // A browser must not sit in memory while Yawl waits for the user.
+        self.browser_page.close();
         if matches!(result, Ok(true)) {
             self.unfinished_mode = None;
         }
@@ -793,7 +795,8 @@ impl Conversation {
                     images: &outcome.images,
                     is_error: outcome.is_error,
                 });
-                self.note_tool_ran(&call.name, &call.arguments, outcome.is_error);
+                let custom = registry.is_custom(&call.name);
+                self.note_tool_ran(&call.name, &call.arguments, custom, outcome.is_error);
                 if interrupted() {
                     aborted = true;
                 }

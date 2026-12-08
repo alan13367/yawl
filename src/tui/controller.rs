@@ -49,12 +49,15 @@ pub(super) enum Job {
     Compact,
     /// A follow-up turn on subagent results that arrived while idle.
     Deferred,
+    /// Fetches a browser for the `browser` tool.
+    DownloadBrowser,
 }
 
 enum JobOutcome {
     Turn(Result<bool, Error>),
     Compact(Result<(), Error>),
     Deferred(Result<Option<bool>, Error>),
+    DownloadBrowser(Result<std::path::PathBuf, String>),
 }
 
 /// A job in progress and the busy-mode view of the agent: handles the UI
@@ -161,6 +164,10 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
             })?;
             return Ok(Some(Flow::Continue));
         }
+        if std::mem::take(&mut self.state.pending_browser_download) {
+            self.start_job(Job::DownloadBrowser)?;
+            return Ok(Some(Flow::Continue));
+        }
         if agent.has_deferred_subagent_results() {
             self.start_job(Job::Deferred)?;
             return Ok(Some(Flow::Continue));
@@ -217,6 +224,7 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
             }
             Job::Compact => self.state.apply(Update::Compacting),
             Job::Deferred => self.state.begin_turn("delivering subagent results"),
+            Job::DownloadBrowser => self.state.apply(Update::DownloadingBrowser(0)),
         }
         self.draw()?;
         let active_config = agent.config().clone();
@@ -230,6 +238,7 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
         let (thread_tx, thread_rx) = mpsc::channel();
         let handle = self.scope.spawn(move || {
             let _ = thread_tx.send(native_thread_id());
+            let progress = updates_tx.clone();
             let mut sink = |event: crate::agent::TurnEvent<'_>| {
                 let _ = updates_tx.send(Update::from_event(event));
             };
@@ -238,6 +247,17 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
                 Job::Compact => JobOutcome::Compact(agent.compact(&mut sink)),
                 Job::Deferred => {
                     JobOutcome::Deferred(agent.run_deferred_subagent_results(&mut sink))
+                }
+                Job::DownloadBrowser => {
+                    let home = agent.config().home_dir.clone();
+                    JobOutcome::DownloadBrowser(crate::cancellation::scope(
+                        &agent.cancellation_token(),
+                        || {
+                            crate::tools::browser::install(&home, &mut |percent| {
+                                let _ = progress.send(Update::DownloadingBrowser(percent));
+                            })
+                        },
+                    ))
                 }
             };
             (agent, outcome)
@@ -304,6 +324,17 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
                     Err(Error::Interrupted) => self.state.notice("Compaction interrupted."),
                     Err(error) => self.state.notice(format!("Compaction failed: {error}")),
                 }
+            }
+            JobOutcome::DownloadBrowser(result) => {
+                crate::set_interrupted(false);
+                self.state.activity.clear();
+                self.state.notice(match result {
+                    Ok(path) => format!(
+                        "Browser installed at `{}`. The model can now test local pages.",
+                        path.display()
+                    ),
+                    Err(error) => format!("Browser not installed: {error}."),
+                });
             }
             JobOutcome::Deferred(result) => {
                 match result {

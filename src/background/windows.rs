@@ -2,19 +2,29 @@
 //! Object that this record owns.
 
 use std::io;
+use std::os::windows::io::BorrowedHandle;
 use std::process::{Child, Command};
 
 use crate::tools::exec::{Job, spawn_in_job};
 
 /// A background shell's process tree. Dropping it closes the job, which
 /// kills anything still running in it.
-pub(super) struct Group(Job);
+pub(crate) struct Group(Job);
 
 impl Group {
     /// Starts `command` hidden, isolated from Yawl's console, and inside a
     /// new job.
-    pub(super) fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
-        let (child, job) = spawn_in_job(command)?;
+    pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
+        Self::spawn_inheriting(command, &[])
+    }
+
+    /// Like `spawn`, with handles the new process can use under the same
+    /// numbers.
+    pub(crate) fn spawn_inheriting(
+        command: &mut Command,
+        handles: &[BorrowedHandle<'_>],
+    ) -> io::Result<(Child, Self)> {
+        let (child, job) = spawn_in_job(command, handles)?;
         Ok((child, Self(job)))
     }
 
@@ -36,7 +46,7 @@ impl Group {
     }
 
     /// Terminates the whole tree at once and reaps the shell.
-    pub(super) fn kill(&self, child: &mut Child) {
+    pub(crate) fn kill(&self, child: &mut Child) {
         let _ = self.0.terminate();
         let _ = child.wait();
     }

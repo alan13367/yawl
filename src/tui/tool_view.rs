@@ -635,6 +635,24 @@ mod tests {
     }
 
     #[test]
+    fn browser_calls_name_the_page_and_count_the_steps() {
+        let title = |args: &str| {
+            let lines = render("browser", args, "", false, false, None, 80, false);
+            markdown::strip_ansi(&lines.join("\n"))
+        };
+        let steps = title(r##"{"open":"site/index.html","steps":[{"click":"#a"},{"press":"b"}]}"##);
+        assert!(
+            steps.contains("Browser  ·  site/index.html  ·  2 steps"),
+            "{steps}"
+        );
+        let plain = title(r#"{"open":"localhost:3000"}"#);
+        assert!(plain.contains("Browser  ·  localhost:3000"), "{plain}");
+        assert!(!plain.contains("step"), "{plain}");
+        let kept = title(r#"{"steps":[{"scroll":300}]}"#);
+        assert!(kept.contains("Browser  ·  open page  ·  1 step"), "{kept}");
+    }
+
+    #[test]
     fn web_calls_have_compact_query_and_url_titles() {
         let search = render(
             "web_search",
