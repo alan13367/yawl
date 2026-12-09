@@ -21,6 +21,7 @@ pub(super) enum ConnectEditField {
     Environment,
     Secret,
     Model,
+    Alias,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +49,9 @@ pub(super) struct ConnectFlow {
     model: String,
     models: Vec<DiscoveredModel>,
     reasoning_efforts: Vec<String>,
+    /// Optional display name for a compatible provider's model, starting
+    /// from the saved one.
+    alias: Option<String>,
     job: Option<ConnectJob>,
     root_parent: Option<PickerAction>,
 }
@@ -119,6 +123,7 @@ impl ConnectFlow {
             model: String::new(),
             models: Vec::new(),
             reasoning_efforts: Vec::new(),
+            alias: None,
             job: None,
             root_parent,
         }
@@ -350,6 +355,13 @@ pub(super) fn field(field: ConnectEditField, initial: String) -> PickerField {
             "The exact model ID the provider expects",
             initial,
         ),
+        ConnectEditField::Alias => PickerField::new(
+            target,
+            "Alias",
+            "Optional name shown in model lists instead of the ID. Leave empty to show the ID.",
+            initial,
+        )
+        .placeholder("my-model"),
     }
 }
 
@@ -457,7 +469,31 @@ fn apply_edit(
             flow.model = value;
             configure_model_reasoning(flow, view);
         }
+        ConnectEditField::Alias => {
+            if value.is_empty() {
+                flow.alias = None;
+            } else if let Err(error) = crate::config::validate_model_alias(&value) {
+                view.show(alias_picker(value, Some(field_error(error))));
+                return;
+            } else {
+                flow.alias = Some(value);
+            }
+            flow.step = ConnectStep::Review;
+            view.show(review_picker(flow));
+        }
     }
+}
+
+fn alias_picker(value: String, error: Option<String>) -> Picker {
+    let mut alias = field(ConnectEditField::Alias, value);
+    if let Some(error) = error {
+        alias = alias.with_error(error);
+    }
+    field_picker(
+        "Model alias",
+        alias,
+        PickerAction::ConnectBack(ConnectStep::Review),
+    )
 }
 
 fn authentication_picker(flow: &ConnectFlow) -> Picker {
@@ -903,7 +939,13 @@ fn recovery_picker(flow: &ConnectFlow, message: &str) -> Picker {
 }
 
 fn configure_model_reasoning(flow: &mut ConnectFlow, view: &mut dyn ConnectView) {
-    if matches!(flow.provider, Some(ProviderId::Compatible(_))) {
+    if let Some(ProviderId::Compatible(name)) = &flow.provider {
+        flow.alias = flow
+            .config
+            .providers
+            .get(name)
+            .and_then(|provider| provider.models.iter().find(|model| model.id == flow.model))
+            .and_then(|model| model.name.clone());
         let saved = crate::model::saved_reasoning_efforts(&flow.config, &qualified_model(flow));
         // `None` is an unknown provider or unlisted model and defaults to
         // every level; `Some(vec![])` is the explicit "send no effort" choice
@@ -919,6 +961,7 @@ fn configure_model_reasoning(flow: &mut ConnectFlow, view: &mut dyn ConnectView)
         view.show(connection_reasoning_picker(flow));
     } else {
         flow.reasoning_efforts.clear();
+        flow.alias = None;
         flow.step = ConnectStep::Review;
         view.show(review_picker(flow));
     }
@@ -949,7 +992,14 @@ fn connection_reasoning_picker(flow: &ConnectFlow) -> Picker {
 }
 
 fn review_picker(flow: &ConnectFlow) -> Picker {
-    let description = format!("{} · {}", flow.provider_label, qualified_model(flow));
+    let description = match &flow.alias {
+        Some(alias) => format!(
+            "{} · {alias} ({})",
+            flow.provider_label,
+            qualified_model(flow)
+        ),
+        None => format!("{} · {}", flow.provider_label, qualified_model(flow)),
+    };
     let item = |label: &str, activation| PickerItem {
         label: label.into(),
         description: description.clone(),
@@ -973,6 +1023,21 @@ fn review_picker(flow: &ConnectFlow) -> Picker {
             "Save connection only",
             ConnectionActivation::ConnectionOnly,
         ));
+    }
+    // Only compatible providers save a model entry to hold the alias.
+    if matches!(flow.provider, Some(ProviderId::Compatible(_))) {
+        items.push(PickerItem {
+            label: "Set alias…".into(),
+            description: match &flow.alias {
+                Some(alias) => format!("Shown as \"{alias}\" · clear it to show the ID"),
+                None => "Optional · a short name shown in model lists instead of the ID".into(),
+            },
+            action: PickerAction::EditConnect {
+                field: ConnectEditField::Alias,
+                initial: flow.alias.clone().unwrap_or_default(),
+                secret: false,
+            },
+        });
     }
     Picker {
         title: "Review connection".into(),
@@ -1031,6 +1096,7 @@ fn build_plan(
                     .iter()
                     .find(|model| model.id == flow.model)
                     .and_then(|model| model.context_window),
+                alias: Some(flow.alias.clone()),
             });
         }
         if let Some(change) = provider::credential_change(provider, &flow.credential) {
@@ -1064,10 +1130,10 @@ fn go_back(flow: &mut ConnectFlow, step: ConnectStep, view: &mut dyn ConnectView
         ConnectStep::Models => models_picker(flow, &flow.models),
         ConnectStep::Reasoning => connection_reasoning_picker(flow),
         ConnectStep::Recovery => recovery_picker(flow, "Enter a model ID or try discovery again."),
-        ConnectStep::ProviderName
-        | ConnectStep::Discovery
-        | ConnectStep::Login
-        | ConnectStep::Review => provider_picker(flow),
+        ConnectStep::Review => review_picker(flow),
+        ConnectStep::ProviderName | ConnectStep::Discovery | ConnectStep::Login => {
+            provider_picker(flow)
+        }
     });
 }
 
@@ -1099,6 +1165,7 @@ mod tests {
                 },
             ],
             reasoning_efforts: vec!["low".into(), "ultra".into()],
+            alias: None,
             job: None,
             root_parent: None,
         };
@@ -1131,6 +1198,160 @@ mod tests {
 
         let saved_again = saved.change_global_batch(plan.changes_for_save())?.config;
         assert_eq!(saved_again.providers["local-api"].models.len(), 1);
+        let _ = std::fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct Screens {
+        shown: Vec<Picker>,
+    }
+
+    impl ConnectView for Screens {
+        fn show(&mut self, picker: Picker) {
+            self.shown.push(picker);
+        }
+
+        fn notice(&mut self, _message: String) {}
+    }
+
+    impl Screens {
+        fn last(&self) -> &Picker {
+            self.shown.last().expect("a screen was shown")
+        }
+    }
+
+    #[test]
+    fn review_sets_changes_and_clears_an_optional_alias() -> Result<(), Error> {
+        let root = crate::test_support::unique_temp_dir("connection-alias");
+        let home = root.join("home/.yawl");
+        std::fs::create_dir_all(&home)?;
+        std::fs::write(
+            home.join("config.json"),
+            r#"{"providers":{"local":{"base_url":"http://127.0.0.1:8080/v1","models":[{"id":"C:\\m.gguf","name":"Saved"}]}}}"#,
+        )?;
+        let config = Config::load_from(home, root.join("project/.yawl"))?;
+        let mut flow = ConnectFlow {
+            provider: Some(ProviderId::Compatible("local".into())),
+            provider_label: "Local".into(),
+            endpoint: "http://127.0.0.1:8080/v1".into(),
+            credential: CredentialChoice::None,
+            ..ConnectFlow::new(&config, ConnectContext::Session, None)
+        };
+        let mut view = Screens::default();
+        fn act(flow: &mut ConnectFlow, view: &mut Screens, action: PickerAction) {
+            assert!(matches!(handle(flow, view, action), FlowStep::Continue));
+        }
+        let alias_row = |picker: &Picker| {
+            picker
+                .items
+                .iter()
+                .find(|item| item.label == "Set alias…")
+                .cloned()
+                .expect("compatible providers offer an alias")
+        };
+
+        act(
+            &mut flow,
+            &mut view,
+            PickerAction::ConnectChooseModel("C:\\m.gguf".into()),
+        );
+        assert_eq!(
+            flow.alias.as_deref(),
+            Some("Saved"),
+            "starts from the saved alias"
+        );
+        act(&mut flow, &mut view, PickerAction::ConnectConfirmReasoning);
+        let review = view.last();
+        assert_eq!(review.title, "Review connection");
+        assert!(
+            matches!(review.items[0].action, PickerAction::ConnectActivation(_)),
+            "saving stays the first choice"
+        );
+        assert!(
+            matches!(&alias_row(review).action, PickerAction::EditConnect { initial, .. } if initial == "Saved")
+        );
+
+        act(
+            &mut flow,
+            &mut view,
+            PickerAction::ApplyConnect {
+                field: ConnectEditField::Alias,
+                value: "two\nlines".into(),
+            },
+        );
+        assert_eq!(view.last().title, "Model alias");
+        assert_eq!(
+            flow.alias.as_deref(),
+            Some("Saved"),
+            "an invalid alias is not kept"
+        );
+
+        act(
+            &mut flow,
+            &mut view,
+            PickerAction::ApplyConnect {
+                field: ConnectEditField::Alias,
+                value: "bonsai".into(),
+            },
+        );
+        assert_eq!(flow.step, ConnectStep::Review);
+        assert!(
+            view.last().items[0]
+                .description
+                .contains("bonsai (local:C:\\m.gguf)")
+        );
+        let saved = config
+            .change_global_batch(
+                build_plan(&flow, ConnectionActivation::ConnectionOnly)?.changes_for_save(),
+            )?
+            .config;
+        assert!(
+            crate::model::available_models(&saved)
+                .contains(&("local:C:\\m.gguf".into(), "bonsai".into()))
+        );
+
+        act(
+            &mut flow,
+            &mut view,
+            PickerAction::ApplyConnect {
+                field: ConnectEditField::Alias,
+                value: String::new(),
+            },
+        );
+        assert_eq!(flow.alias, None);
+        let saved = saved
+            .change_global_batch(
+                build_plan(&flow, ConnectionActivation::ConnectionOnly)?.changes_for_save(),
+            )?
+            .config;
+        assert_eq!(saved.providers["local"].models[0].name, None);
+        let _ = std::fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn non_compatible_providers_offer_no_alias() -> Result<(), Error> {
+        let root = crate::test_support::unique_temp_dir("connection-no-alias");
+        let config = Config::load_from(root.join("home/.yawl"), root.join("project/.yawl"))?;
+        let mut flow = ConnectFlow {
+            provider: Some(ProviderId::Anthropic),
+            provider_label: "Anthropic".into(),
+            ..ConnectFlow::new(&config, ConnectContext::Session, None)
+        };
+        let mut view = Screens::default();
+        handle(
+            &mut flow,
+            &mut view,
+            PickerAction::ConnectChooseModel("claude-model".into()),
+        );
+        assert_eq!(view.last().title, "Review connection");
+        assert!(
+            view.last()
+                .items
+                .iter()
+                .all(|item| item.label != "Set alias…")
+        );
         let _ = std::fs::remove_dir_all(root);
         Ok(())
     }

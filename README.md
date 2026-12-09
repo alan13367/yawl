@@ -209,6 +209,8 @@ Use `/connect` for guided setup or add an OpenAI-compatible endpoint under `prov
 
 `apiKey` accepts `$ENV_VAR` and `${ENV_VAR}` references; omit it for keyless servers. The optional `models` array supplies model capabilities and picker entries. `/connect` lists every model the endpoint reports, however many; type to search the list by ID, `Esc` clears the search, and the manual-entry row stays available. When the endpoint reports a served context length (`max_model_len`, as oMLX and vLLM do, or `context_length`, as OpenRouter does), the list shows it and `/connect` saves it as the model's `context_window`. Unlisted model IDs work but remain text-only. In `/model`, `d` or `Delete` removes a configured entry after confirmation.
 
+A model's optional `name` is an alias that model lists show instead of its ID, which helps when a server reports a long ID such as a file path. Set, change, or clear it with **Set alias…** on the `/connect` review screen; it starts from the saved alias, and an empty alias removes it. You still select the model by its `provider:id`.
+
 Declare the reasoning levels your endpoint accepts in `reasoning_efforts`, or select them during setup. An empty list disables explicit reasoning for that model. Model selection offers supported levels and a provider-default option, including when you save a new connection for the current session.
 
 Use `/reasoning` to change the session's effort, `/reasoning default` to let the provider choose, or `/settings reasoning_effort high` to save a default. Changes apply to the next model request. Codex levels come from its model catalog.

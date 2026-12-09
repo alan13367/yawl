@@ -59,6 +59,10 @@ pub(crate) enum ConfigChange {
         reasoning_efforts: Vec<String>,
         /// The served context limit to record. `None` keeps any saved value.
         context_window: Option<u64>,
+        /// The display name saved as the model's `name`, shown in model lists
+        /// instead of the ID. `None` keeps any saved name; `Some(None)`
+        /// removes it.
+        alias: Option<Option<String>>,
     },
     RemoveProviderModel {
         name: String,
@@ -198,8 +202,12 @@ impl ConfigChange {
                 model,
                 reasoning_efforts,
                 context_window,
+                alias,
             } => {
                 validate_provider_name(name)?;
+                if let Some(Some(alias)) = alias {
+                    validate_model_alias(alias)?;
+                }
                 if *context_window == Some(0) {
                     return Err(Error::Config(
                         "provider model context window must be a positive integer".into(),
@@ -375,6 +383,7 @@ impl ConfigChange {
                 model,
                 reasoning_efforts,
                 context_window,
+                alias,
             } => {
                 let provider = provider_object(root, name)?;
                 let models = provider
@@ -398,10 +407,22 @@ impl ConfigChange {
                         entry.remove("contextWindow");
                         entry.insert("context_window".into(), json!(window));
                     }
+                    match alias {
+                        Some(Some(alias)) => {
+                            entry.insert("name".into(), json!(alias));
+                        }
+                        Some(None) => {
+                            entry.remove("name");
+                        }
+                        None => {}
+                    }
                 } else {
                     let mut entry = json!({"id": model, "reasoning_efforts": reasoning_efforts});
                     if let Some(window) = context_window {
                         entry["context_window"] = json!(window);
+                    }
+                    if let Some(Some(alias)) = alias {
+                        entry["name"] = json!(alias);
                     }
                     models.push(entry);
                 }
@@ -491,11 +512,13 @@ impl ConfigChange {
                 model,
                 reasoning_efforts,
                 context_window,
+                alias,
             } => config.providers.get(name).is_some_and(|provider| {
                 provider.models.iter().any(|entry| {
                     entry.id == *model
                         && entry.reasoning_efforts == *reasoning_efforts
                         && (context_window.is_none() || entry.context_window == *context_window)
+                        && alias.as_ref().is_none_or(|alias| entry.name == *alias)
                 })
             }),
             Self::RemoveProviderModel { name, model } => !config
@@ -555,6 +578,19 @@ fn validate_stored_api_key(value: &str) -> Result<(), Error> {
         Err(Error::Config(
             "use an empty API-key change to remove the stored key".into(),
         ))
+    }
+}
+
+/// A model alias is shown in pickers, so it must be visible text on one line.
+pub(crate) fn validate_model_alias(alias: &str) -> Result<(), Error> {
+    if alias.trim().is_empty() {
+        Err(Error::Config("model alias must not be empty".into()))
+    } else if alias.chars().any(char::is_control) {
+        Err(Error::Config(
+            "model alias must not contain control characters".into(),
+        ))
+    } else {
+        Ok(())
     }
 }
 
@@ -706,6 +742,7 @@ mod tests {
             model: "m".into(),
             reasoning_efforts: vec!["high".into(), "ultra".into()],
             context_window: None,
+            alias: None,
         };
         let outcome = config.change_global(change.clone()).unwrap();
         assert_eq!(outcome.effect, ConfigChangeEffect::Applied);
@@ -750,9 +787,81 @@ mod tests {
                     model: "m".into(),
                     reasoning_efforts: vec!["typo".into()],
                     context_window: None,
+                    alias: None,
                 })
                 .is_err()
         );
+    }
+
+    #[test]
+    fn provider_model_sets_keeps_and_removes_an_alias() {
+        let dirs = TestDirs::new("model-alias");
+        fs::create_dir_all(&dirs.home).unwrap();
+        fs::write(
+            dirs.home.join("config.json"),
+            json!({"providers": {"local": {"base_url": "http://localhost/v1", "models": [
+                {"id": "C:\\models\\long-file-name.gguf"}
+            ]}}})
+            .to_string(),
+        )
+        .unwrap();
+        let config = dirs.config();
+        let change = |model: &str, alias: Option<Option<&str>>| ConfigChange::ProviderModel {
+            name: "local".into(),
+            model: model.into(),
+            reasoning_efforts: Vec::new(),
+            context_window: None,
+            alias: alias.map(|alias| alias.map(str::to_string)),
+        };
+        let path = "C:\\models\\long-file-name.gguf";
+        let listed = |config: &Config, spec: &str| {
+            crate::model::available_models(config)
+                .into_iter()
+                .find(|(model, _)| model == spec)
+                .map(|(_, label)| label)
+        };
+
+        let config = config
+            .change_global_batch(vec![
+                change(path, Some(Some("bonsai"))),
+                change("new", Some(Some("New one"))),
+            ])
+            .unwrap()
+            .config;
+        assert_eq!(
+            listed(&config, &format!("local:{path}")).as_deref(),
+            Some("bonsai")
+        );
+        assert_eq!(listed(&config, "local:new").as_deref(), Some("New one"));
+
+        let config = config.change_global(change(path, None)).unwrap().config;
+        assert_eq!(
+            config.providers["local"].models[0].name.as_deref(),
+            Some("bonsai"),
+            "no alias in the change keeps the saved one"
+        );
+
+        let config = config
+            .change_global(change(path, Some(None)))
+            .unwrap()
+            .config;
+        assert_eq!(config.providers["local"].models[0].name, None);
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(dirs.home.join("config.json")).unwrap())
+                .unwrap();
+        assert!(
+            saved["providers"]["local"]["models"][0]
+                .get("name")
+                .is_none()
+        );
+
+        for alias in ["  ", "two\nlines"] {
+            assert!(
+                config
+                    .change_global(change(path, Some(Some(alias))))
+                    .is_err()
+            );
+        }
     }
 
     #[test]
@@ -776,6 +885,7 @@ mod tests {
             model: model.into(),
             reasoning_efforts: Vec::new(),
             context_window,
+            alias: None,
         };
         let outcome = config
             .change_global_batch(vec![

@@ -152,6 +152,11 @@ impl PickerField {
             FieldTarget::StatusBarSeparator => {
                 Ok(PickerAction::ApplyStatusBarSeparator(self.value.clone()))
             }
+            // An alias is optional; submitting it empty removes it.
+            FieldTarget::Connect(ConnectEditField::Alias) => Ok(PickerAction::ApplyConnect {
+                field: ConnectEditField::Alias,
+                value: trimmed,
+            }),
             _ if trimmed.is_empty() => Err(format!(
                 "Enter {}, or press Esc to go back.",
                 with_article(&self.label)
@@ -392,6 +397,22 @@ mod tests {
         };
         assert_eq!(field, ConnectEditField::ProviderName);
         assert_eq!(value, "my-provider");
+    }
+
+    #[test]
+    fn an_empty_alias_submits_so_it_can_be_cleared() {
+        let mut alias = field(FieldTarget::Connect(ConnectEditField::Alias), "old");
+        for _ in 0..3 {
+            alias.handle_key(Key::Backspace);
+        }
+        type_text(&mut alias, "  ");
+        let FieldKey::Submit(PickerAction::ApplyConnect { field, value }) =
+            alias.handle_key(Key::Enter)
+        else {
+            panic!("expected an alias submission");
+        };
+        assert_eq!(field, ConnectEditField::Alias);
+        assert_eq!(value, "");
     }
 
     #[test]

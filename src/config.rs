@@ -10,7 +10,7 @@ mod types;
 
 pub(crate) use change::{
     ConfigChange, ConfigChangeEffect, SkillDirectoryAction, parse_builtin_api_key, parse_on_off,
-    parse_threshold, validate_environment_name,
+    parse_threshold, validate_environment_name, validate_model_alias,
 };
 pub(crate) use loading::{
     LOCAL_PROVIDERS, bounded_message, expand_home_path, parse_bounded, validate_bounded,

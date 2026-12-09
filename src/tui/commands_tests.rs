@@ -1017,6 +1017,7 @@ fn new_connection_session_activation_prompts_for_just_saved_reasoning_levels() {
                         model: "new-model".into(),
                         reasoning_efforts: levels.clone(),
                         context_window: None,
+                        alias: None,
                     },
                 ],
                 model: "local:new-model".into(),
