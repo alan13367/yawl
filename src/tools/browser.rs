@@ -27,6 +27,7 @@ pub(crate) use find::find;
 pub(crate) use install::{DOWNLOAD_MB, install};
 use page::Page;
 pub(super) use run::execute;
+pub(crate) use site::file_url_path;
 
 pub(super) const TOOL_NAME: &str = "browser";
 

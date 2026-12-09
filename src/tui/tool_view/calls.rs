@@ -160,7 +160,7 @@ pub(super) fn render_call(
                 format!(
                     "Browser  \u{b7}  {}{steps}{status}",
                     match (args, string_arg(args, "open")) {
-                        (_, Some(open)) => display_path(open),
+                        (_, Some(open)) => display_open(open),
                         (Some(_), None) => "open page".into(),
                         (None, None) => "?".into(),
                     }
@@ -681,8 +681,41 @@ fn generic_summary(args: Option<&Value>, raw_args: &str) -> String {
 }
 
 fn display_path(path: &str) -> String {
+    // Models copy the working directory from the prompt, which may spell it
+    // through a symlink, so both spellings count.
+    let cwd = std::env::current_dir().ok();
+    let canonical = cwd
+        .as_deref()
+        .and_then(|cwd| crate::paths::canonicalize(cwd).ok());
     let home = std::env::home_dir();
-    home_relative(Path::new(path), home.as_deref())
+    short_path(
+        Path::new(path),
+        &[cwd.as_deref(), canonical.as_deref()],
+        home.as_deref(),
+    )
+}
+
+/// What the browser card shows for its `open` argument: a `file://` address
+/// as the path it names, shortened like any other path.
+fn display_open(open: &str) -> String {
+    crate::tools::browser::file_url_path(open)
+        .map_or_else(|| open.to_string(), |path| display_path(&path))
+}
+
+/// Shows a path inside one of `cwds` relative to it, and any other path as
+/// [`home_relative`] does.
+fn short_path(path: &Path, cwds: &[Option<&Path>], home: Option<&Path>) -> String {
+    // A root working directory would claim every absolute path.
+    let inside = cwds
+        .iter()
+        .flatten()
+        .filter(|cwd| cwd.parent().is_some())
+        .find_map(|cwd| strip_dir(path, cwd, cfg!(windows)));
+    match inside {
+        Some(rest) if rest.as_os_str().is_empty() => ".".to_string(),
+        Some(rest) => slash_joined(rest),
+        None => home_relative(path, home),
+    }
 }
 
 /// Shortens a path under `home` to `~`, leaving other paths unchanged. An
@@ -690,30 +723,31 @@ fn display_path(path: &str) -> String {
 /// a shortened path always uses `/`, whatever the platform's separator.
 pub(in crate::tui) fn home_relative(path: &Path, home: Option<&Path>) -> String {
     let home = home.filter(|home| home.parent().is_some());
-    match home.and_then(|home| strip_home(path, home, cfg!(windows))) {
+    match home.and_then(|home| strip_dir(path, home, cfg!(windows))) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
-        Some(rest) => {
-            let parts = rest
-                .components()
-                .map(|part| part.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>();
-            format!("~/{}", parts.join("/"))
-        }
+        Some(rest) => format!("~/{}", slash_joined(rest)),
         None => path.display().to_string(),
     }
 }
 
-/// What remains of `path` below `home`, comparing whole components. Windows
+fn slash_joined(path: &Path) -> String {
+    path.components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// What remains of `path` below `dir`, comparing whole components. Windows
 /// paths ignore case (`c:\users\Me` is `C:\Users\me`), so the caller says
 /// whether to.
-fn strip_home<'a>(path: &'a Path, home: &Path, ignore_case: bool) -> Option<&'a Path> {
+fn strip_dir<'a>(path: &'a Path, dir: &Path, ignore_case: bool) -> Option<&'a Path> {
     let same = |a: &OsStr, b: &OsStr| {
         a == b
             || (ignore_case
                 && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase())
     };
     let mut rest = path.components();
-    for part in home.components() {
+    for part in dir.components() {
         let own = rest.next()?;
         if !same(own.as_os_str(), part.as_os_str()) {
             return None;
@@ -730,15 +764,58 @@ mod tests {
     fn windows_homes_match_ignoring_case_and_separators() {
         let home = Path::new("C:/Users/Me");
         for path in [r"c:/users/me/code/app", "C:/Users/Me/code/app"] {
-            let rest = strip_home(Path::new(path), home, true);
+            let rest = strip_dir(Path::new(path), home, true);
             assert_eq!(rest, Some(Path::new("code/app")), "{path}");
         }
-        assert!(strip_home(Path::new("c:/users/me/code"), home, false).is_none());
-        assert!(strip_home(Path::new("C:/Users/Meg"), home, true).is_none());
-        assert!(strip_home(Path::new("C:/Users"), home, true).is_none());
+        assert!(strip_dir(Path::new("c:/users/me/code"), home, false).is_none());
+        assert!(strip_dir(Path::new("C:/Users/Meg"), home, true).is_none());
+        assert!(strip_dir(Path::new("C:/Users"), home, true).is_none());
         assert_eq!(
-            strip_home(Path::new("C:/Users/Me"), home, true),
+            strip_dir(Path::new("C:/Users/Me"), home, true),
             Some(Path::new(""))
         );
+    }
+
+    #[test]
+    fn paths_inside_the_working_directory_are_relative_and_others_whole() {
+        let home = Some(Path::new("/Users/me"));
+        let cwds = [Some(Path::new("/Users/me/code/app")), None];
+        for (path, shown) in [
+            ("/Users/me/code/app/src/main.rs", "src/main.rs"),
+            ("/Users/me/code/app", "."),
+            ("src/main.rs", "src/main.rs"),
+            ("/Users/me/code/application/x", "~/code/application/x"),
+            ("/Users/me/code/other/x", "~/code/other/x"),
+            ("/srv/app/x", "/srv/app/x"),
+        ] {
+            assert_eq!(short_path(Path::new(path), &cwds, home), shown, "{path}");
+        }
+        // Either spelling of the working directory counts.
+        let cwds = [
+            Some(Path::new("/tmp/app")),
+            Some(Path::new("/private/tmp/app")),
+        ];
+        assert_eq!(
+            short_path(Path::new("/private/tmp/app/a"), &cwds, None),
+            "a"
+        );
+        // A root working directory would claim every path.
+        let cwds = [Some(Path::new("/"))];
+        assert_eq!(
+            short_path(Path::new("/etc/hosts"), &cwds, None),
+            "/etc/hosts"
+        );
+    }
+
+    #[test]
+    fn browser_file_addresses_show_as_paths() {
+        let cwd = std::env::current_dir().unwrap();
+        let open = format!("file://{}/site/page%20one.html", cwd.display());
+        assert_eq!(display_open(&open), "site/page one.html");
+        assert_eq!(
+            display_open("http://localhost:8000/"),
+            "http://localhost:8000/"
+        );
+        assert_eq!(display_open("site/index.html"), "site/index.html");
     }
 }

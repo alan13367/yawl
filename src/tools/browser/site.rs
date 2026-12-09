@@ -60,13 +60,8 @@ pub(super) fn target(open: &str, cwd: &Path) -> Result<(String, Option<Site>), S
         return local_url(open).map(|url| (url, None));
     }
     let path = match open.split_once("://") {
-        Some((scheme, path)) if scheme.eq_ignore_ascii_case("file") => {
-            let path = decode(path).ok_or("the file URL is not valid UTF-8")?;
-            // `file:///C:/site` names `C:/site`.
-            match path.strip_prefix('/') {
-                Some(drive) if cfg!(windows) => drive.to_string(),
-                _ => path,
-            }
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("file") => {
+            file_url_path(open).ok_or("the file URL is not valid UTF-8")?
         }
         Some((scheme, _)) => return Err(format!("cannot open {scheme}:// addresses")),
         None => open.to_string(),
@@ -354,6 +349,21 @@ fn encode(name: &str) -> String {
         }
     }
     encoded
+}
+
+/// The path a `file://` address names, or `None` for any other address and
+/// for one whose escapes are not UTF-8.
+pub(crate) fn file_url_path(open: &str) -> Option<String> {
+    let (scheme, path) = open.trim().split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("file") {
+        return None;
+    }
+    let path = decode(path)?;
+    // `file:///C:/site` names `C:/site`.
+    Some(match path.strip_prefix('/') {
+        Some(drive) if cfg!(windows) => drive.to_string(),
+        _ => path,
+    })
 }
 
 /// Decodes percent escapes. `None` when the result is not UTF-8.
