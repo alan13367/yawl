@@ -105,10 +105,19 @@ fn build_messages(
                         .tool_calls
                         .iter()
                         .map(|tc| {
+                            // A call cut off at the output limit keeps its broken
+                            // arguments in history; servers such as llama.cpp parse
+                            // them and reject every later request, so send `{}`.
+                            let arguments = if serde_json::from_str::<Value>(&tc.arguments).is_ok()
+                            {
+                                tc.arguments.as_str()
+                            } else {
+                                "{}"
+                            };
                             json!({
                                 "id": tc.id,
                                 "type": "function",
-                                "function": {"name": tc.name, "arguments": tc.arguments},
+                                "function": {"name": tc.name, "arguments": arguments},
                             })
                         })
                         .collect();
@@ -513,6 +522,30 @@ mod tests {
             build_body(&request, &OpenAiCompatibility::default(), false, None)["max_tokens"],
             321
         );
+    }
+
+    #[test]
+    fn truncated_tool_call_arguments_are_sent_as_empty_object() {
+        let messages = vec![
+            Message::user("write it"),
+            Message::assistant(
+                String::new(),
+                vec![ToolCall {
+                    id: "call_1".into(),
+                    name: "write_file".into(),
+                    arguments: "{\"path\":\"index.html\",\"content\":\"<!DOCTYPE".into(),
+                }],
+            ),
+            Message::tool_result(
+                "call_1",
+                "write_file",
+                "invalid tool arguments json".into(),
+                true,
+            ),
+        ];
+        let wire = build_messages("", &messages, &OpenAiCompatibility::default(), false);
+        assert_eq!(wire[1]["tool_calls"][0]["function"]["arguments"], "{}");
+        assert_eq!(wire[1]["tool_calls"][0]["function"]["name"], "write_file");
     }
 
     #[test]
