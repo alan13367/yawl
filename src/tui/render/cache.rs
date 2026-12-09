@@ -119,11 +119,17 @@ impl CacheSlot {
 
             // Notices raised mid-turn land after the in-flight entry and must
             // show before that entry settles.
-            for index in idx + 1..entries.len() {
-                if self.entries[index].is_some() && transcript.running_tool_index() != Some(index) {
+            for (index, slot) in self
+                .entries
+                .iter_mut()
+                .enumerate()
+                .take(entries.len())
+                .skip(idx + 1)
+            {
+                if slot.is_some() && transcript.running_tool_index() != Some(index) {
                     continue;
                 }
-                self.entries[index] = render_at(index);
+                *slot = render_at(index);
                 changed_from = Some(changed_from.map_or(index, |changed| changed.min(index)));
             }
         }
