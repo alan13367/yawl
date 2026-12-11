@@ -549,6 +549,7 @@ impl Conversation {
         let specs = registry.specs();
         let system = self.system_prompt(&registry, mode == TurnMode::Goal, mode == TurnMode::Init);
         let overhead = context::prompt_tokens(&system, registry.tool_tokens());
+        self.retire_superseded_images()?;
         self.maybe_shorten_tool_outputs(overhead)?;
         self.maybe_compact(overhead, sink, resolve_provider)?;
 
@@ -915,6 +916,18 @@ impl Conversation {
             return Err(error);
         }
         Ok(true)
+    }
+
+    /// Drops images that a later call of the same tool replaced, so the model
+    /// judges its newest screenshot instead of one it has since changed. This
+    /// is not about space, so it runs even with `auto_compact` off. A new
+    /// image invalidates the prompt cache only from its tool's previous one.
+    fn retire_superseded_images(&mut self) -> Result<(), Error> {
+        let superseded = compaction::superseded_images(self.session.messages());
+        if superseded.is_empty() {
+            return Ok(());
+        }
+        self.session.append_tool_images_superseded(superseded)
     }
 
     /// Frees context by cutting down old tool output, which costs no model

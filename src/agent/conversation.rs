@@ -409,6 +409,20 @@ impl Conversation {
         self.session.append_message(message)
     }
 
+    /// Records a command the user ran with `!` and its output. The run
+    /// starts a turn of its own with an `/undo` checkpoint, so undoing it
+    /// drops the run and the reply it gets, and restores only what that
+    /// reply changed. Returns a warning when the checkpoint failed.
+    pub(crate) fn record_shell_run(
+        &mut self,
+        script: &str,
+        output: &str,
+    ) -> Result<Option<String>, Error> {
+        let warning = self.checkpoint_warning();
+        self.append_input_message(Message::shell_run(script, output))?;
+        Ok(warning)
+    }
+
     pub(crate) fn switch_model(&mut self, model: String) -> Result<(), Error> {
         self.adopt_model(model)
     }

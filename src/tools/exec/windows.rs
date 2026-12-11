@@ -36,7 +36,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::git_bash::{self, GitBash};
-use super::{ExecResult, Keep, RunOptions, drain_with};
+use super::{ExecResult, Keep, OutputKind, OutputSink, RunOptions, drain_with};
 
 /// How long a polled pipe sleeps when it has nothing to read.
 const PIPE_POLL: Duration = Duration::from_millis(10);
@@ -322,8 +322,26 @@ pub(super) fn run(mut cmd: Command, options: RunOptions<'_>) -> io::Result<ExecR
     let stop_readers = Arc::new(AtomicBool::new(false));
     let (stop_out, stop_err) = (Arc::clone(&stop_readers), Arc::clone(&stop_readers));
     let (keep_out, keep_err) = (options.stdout, options.stderr);
-    let out_handle = std::thread::spawn(move || drain(PollingPipe(stdout), keep_out, &stop_out));
-    let err_handle = std::thread::spawn(move || drain(PollingPipe(stderr), keep_err, &stop_err));
+    let out_sink = options.on_output.clone();
+    let err_sink = options.on_output.clone();
+    let out_handle = std::thread::spawn(move || {
+        drain(
+            PollingPipe(stdout),
+            keep_out,
+            &stop_out,
+            OutputKind::Stdout,
+            out_sink.as_ref(),
+        )
+    });
+    let err_handle = std::thread::spawn(move || {
+        drain(
+            PollingPipe(stderr),
+            keep_err,
+            &stop_err,
+            OutputKind::Stderr,
+            err_sink.as_ref(),
+        )
+    });
     // Waiting on the process handle is safe here: unlike a Unix pid, it
     // cannot be reused while the handle is open, so there is no signalling
     // hazard to order around.
@@ -452,8 +470,16 @@ pub(crate) fn nonblocking<R: Read + AsRawHandle + Send + 'static>(
     Ok(PollingPipe(pipe))
 }
 
-fn drain<R: Read + AsRawHandle>(reader: PollingPipe<R>, keep: Keep, stop: &AtomicBool) -> String {
-    drain_with(reader, keep, stop, |_| std::thread::sleep(PIPE_POLL))
+fn drain<R: Read + AsRawHandle>(
+    reader: PollingPipe<R>,
+    keep: Keep,
+    stop: &AtomicBool,
+    kind: OutputKind,
+    on_output: Option<&OutputSink>,
+) -> String {
+    drain_with(reader, keep, stop, kind, on_output, |_| {
+        std::thread::sleep(PIPE_POLL)
+    })
 }
 
 #[cfg(test)]

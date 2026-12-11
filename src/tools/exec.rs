@@ -98,6 +98,21 @@ pub fn render_result(result: &ExecResult, timeout: Duration) -> (String, bool) {
     if result.interrupted {
         return ("[interrupted by user]".to_string(), true);
     }
+    if result.timed_out {
+        // What it printed first is often why it hung, or how far it got.
+        let ending = format!("tool timed out after {}s", timeout.as_secs());
+        return (render_streams(result, Some(&ending)), true);
+    }
+    let ending = exit_note(result.status);
+    (
+        render_streams(result, ending.as_deref()),
+        result.status != Some(0),
+    )
+}
+
+/// Stdout, then stderr under a `[stderr]` marker, then `ending` on a line
+/// of its own.
+pub(super) fn render_streams(result: &ExecResult, ending: Option<&str>) -> String {
     let mut out = result.stdout.clone();
     if !result.stderr.trim().is_empty() {
         if !out.is_empty() && !out.ends_with('\n') {
@@ -106,25 +121,23 @@ pub fn render_result(result: &ExecResult, timeout: Duration) -> (String, bool) {
         out.push_str("[stderr]\n");
         out.push_str(result.stderr.trim_end());
     }
-    if result.timed_out {
-        // What it printed first is often why it hung, or how far it got.
+    if let Some(ending) = ending {
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
-        out.push_str(&format!("tool timed out after {}s", timeout.as_secs()));
-        return (out, true);
+        out.push_str(ending);
     }
-    if result.status == Some(0) {
-        return (out, false);
+    out
+}
+
+/// How a process that did not exit zero ended: its exit code, or the
+/// signal that killed it.
+pub(super) fn exit_note(status: Option<i32>) -> Option<String> {
+    match status {
+        Some(0) => None,
+        Some(code) => Some(format!("[exit code: {code}]")),
+        None => Some("[killed by signal]".into()),
     }
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
-    }
-    match result.status {
-        Some(code) => out.push_str(&format!("[exit code: {code}]")),
-        None => out.push_str("[killed by signal]"),
-    }
-    (out, true)
 }
 
 pub struct ExecResult {
@@ -135,6 +148,17 @@ pub struct ExecResult {
     pub timed_out: bool,
     pub interrupted: bool,
 }
+
+/// Which output stream an [`RunOptions::on_output`] chunk came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutputKind {
+    Stdout,
+    Stderr,
+}
+
+/// A shared sink that receives live output chunks. The pipe readers run on
+/// their own threads, so the sink is an owned, thread-safe handle.
+pub(crate) type OutputSink = std::sync::Arc<dyn Fn(OutputKind, &[u8]) + Send + Sync>;
 
 /// How much of one output stream a run keeps. Whatever is not kept is
 /// still read, so a chatty child never blocks on a full pipe.
@@ -154,6 +178,9 @@ pub(crate) struct RunOptions<'a> {
     pub(crate) timeout: Option<Duration>,
     pub(crate) stdout: Keep,
     pub(crate) stderr: Keep,
+    /// Called with every chunk read from the child's output, before the
+    /// capture rules trim it.
+    pub(crate) on_output: Option<OutputSink>,
 }
 
 /// Runs a tool command with a deadline, keeping the start and end of its
@@ -170,6 +197,7 @@ pub fn run_with_timeout(
             timeout: Some(timeout),
             stdout: Keep::HeadAndTail,
             stderr: Keep::HeadAndTail,
+            on_output: None,
         },
     )
 }
@@ -187,8 +215,16 @@ pub(crate) fn run(cmd: Command, options: RunOptions<'_>) -> std::io::Result<Exec
 }
 
 /// Reads `reader` into a bounded capture until end of file or until `stop`
-/// is set. `idle` waits briefly when the reader has nothing to give.
-fn drain_with<R: Read>(mut reader: R, keep: Keep, stop: &AtomicBool, idle: impl Fn(&R)) -> String {
+/// is set. Each chunk is also handed to `on_output` before the capture rules
+/// trim it. `idle` waits briefly when the reader has nothing to give.
+fn drain_with<R: Read>(
+    mut reader: R,
+    keep: Keep,
+    stop: &AtomicBool,
+    kind: OutputKind,
+    on_output: Option<&OutputSink>,
+    idle: impl Fn(&R),
+) -> String {
     let mut capture = Capture::new(keep);
     let mut chunk = [0u8; 8 * 1024];
     while !stop.load(Ordering::Acquire) {
@@ -202,6 +238,9 @@ fn drain_with<R: Read>(mut reader: R, keep: Keep, stop: &AtomicBool, idle: impl 
             Ok(read) => read,
         };
         capture.push(&chunk[..read]);
+        if let Some(sink) = on_output {
+            sink(kind, &chunk[..read]);
+        }
     }
     capture.finish()
 }
@@ -452,10 +491,46 @@ mod tests {
                 timeout: Some(Duration::from_secs(10)),
                 stdout: Keep::Head(256),
                 stderr: Keep::All,
+                on_output: None,
             },
         )?;
         assert_eq!(result.status, Some(0), "the writer must not block");
         assert_eq!(result.stdout, "x\n".repeat(128));
+        Ok(())
+    }
+
+    #[test]
+    fn on_output_sees_streamed_chunks() -> std::io::Result<()> {
+        let chunks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorder = std::sync::Arc::clone(&chunks);
+        let sink = std::sync::Arc::new(move |kind: OutputKind, bytes: &[u8]| {
+            recorder
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push((kind, bytes.to_vec()));
+        });
+        let result = run(
+            sh("printf hello && printf warn >&2"),
+            RunOptions {
+                stdin: None,
+                timeout: Some(Duration::from_secs(5)),
+                stdout: Keep::HeadAndTail,
+                stderr: Keep::HeadAndTail,
+                on_output: Some(sink),
+            },
+        )?;
+        assert_eq!(result.stdout, "hello");
+        let chunks = chunks.lock().unwrap_or_else(|error| error.into_inner());
+        let stream_text = |kind: OutputKind| -> String {
+            chunks
+                .iter()
+                .filter(|(seen, _)| *seen == kind)
+                .flat_map(|(_, bytes)| bytes.iter().copied())
+                .map(char::from)
+                .collect()
+        };
+        assert_eq!(stream_text(OutputKind::Stdout), "hello");
+        assert_eq!(stream_text(OutputKind::Stderr), "warn");
         Ok(())
     }
 

@@ -150,6 +150,15 @@ impl SessionState {
                 self.context = None;
                 self.usage.record_cache_reset();
             }
+            // The measured context still counts these images until the next
+            // request measures it again; it errs toward compacting early.
+            SessionEvent::ToolImagesSuperseded { messages } => {
+                for index in messages {
+                    if let Some(message) = self.messages.get_mut(index) {
+                        crate::compaction::retire_images(message);
+                    }
+                }
+            }
         }
     }
 

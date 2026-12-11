@@ -172,6 +172,11 @@ enum SessionEvent {
         before: usize,
         keep_chars: usize,
     },
+    /// The tool results at these message indexes lost their images, because
+    /// a later step's call of the same tool returned newer ones.
+    ToolImagesSuperseded {
+        messages: Vec<usize>,
+    },
 }
 
 /// Last measured context, separate from aggregate billing and compaction usage.
@@ -553,6 +558,15 @@ impl Session {
         keep_chars: usize,
     ) -> Result<(), Error> {
         self.record(SessionEvent::ToolOutputsShortened { before, keep_chars })
+    }
+
+    /// Drops the images of the tool results at `messages`, which a later
+    /// result from the same tool replaced.
+    pub(crate) fn append_tool_images_superseded(
+        &mut self,
+        messages: Vec<usize>,
+    ) -> Result<(), Error> {
+        self.record(SessionEvent::ToolImagesSuperseded { messages })
     }
 
     #[cfg(test)]
@@ -1430,6 +1444,18 @@ mod tests {
         let mut session = Session::create(&dir, Path::new("/projects/demo"), "model-a")?;
         session.append_message(Message::user("first"))?;
         session.append_message(Message::assistant("answer".into(), vec![]))?;
+        session.append_message(Message::tool_result_with_images(
+            "shot",
+            "browser",
+            "screenshot".into(),
+            vec![crate::provider::ImageContent {
+                media_type: "image/png".into(),
+                data: "aGVsbG8=".into(),
+            }],
+            false,
+        ))?;
+        session.append_tool_images_superseded(vec![2])?;
+        assert!(session.messages()[2].images.is_empty());
         session.append_model_switch("model-b")?;
         session.append_reasoning_effort(Some("high".into()))?;
         session.append_usage(TokenUsage {

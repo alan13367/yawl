@@ -510,6 +510,9 @@ impl ViewState {
                 let _ = self.pending_steers.pop_front();
                 self.transcript.push_steer(text);
             }
+            Update::ShellOutput(text) => {
+                self.transcript.shell_output(&text);
+            }
             Update::ToolPreparing { name } => {
                 // The provider freezes the thinking duration when it names
                 // the tool, so close the live segment here too; otherwise
@@ -593,6 +596,8 @@ pub(super) enum Update {
     Compacting,
     /// Percentage of the browser download that is done.
     DownloadingBrowser(u64),
+    /// Output streamed by a running `!` shell command.
+    ShellOutput(String),
     Compacted {
         replaced: usize,
     },

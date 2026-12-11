@@ -29,6 +29,7 @@ mod render;
 mod render_tests;
 mod search;
 mod setup;
+mod shell;
 mod state;
 #[cfg(test)]
 mod state_tests;
@@ -178,6 +179,31 @@ fn turn(displayed: Option<String>, request: TurnRequest) -> Submitted {
     Submitted::Start(Job::Turn { displayed, request })
 }
 
+/// Resolves a `!`-mode submission into the shell job to run. `None` means
+/// the text was not a shell command. An empty command or an image
+/// attachment is noticed and restored to the draft instead.
+fn handle_shell_submission(
+    editor: &mut Editor,
+    input: &Submission,
+    state: &mut ViewState,
+) -> Option<Submitted> {
+    // The composer shows shell mode only for a leading `!`, so only that
+    // runs a command.
+    let script = input.text.strip_prefix('!')?;
+    if input.has_images() {
+        state.notice("Images cannot go to a shell command. Remove them, or drop the leading !.");
+        editor.restore_submission(input.clone());
+        return Some(Submitted::Handled);
+    }
+    let script = editor.expand_pastes(script).trim().to_string();
+    if script.is_empty() {
+        state.notice("Type a command after ! to run it.");
+        editor.restore_submission(input.clone());
+        return Some(Submitted::Handled);
+    }
+    Some(Submitted::Start(Job::Shell { script }))
+}
+
 fn handle_submission(
     agent: &mut Agent,
     input: Submission,
@@ -222,6 +248,9 @@ fn handle_submission(
             editor.restore_submission(input);
         }
         return Ok(Submitted::Handled);
+    }
+    if let Some(submitted) = handle_shell_submission(editor, &input, state) {
+        return Ok(submitted);
     }
     if let Some(typed) = parse_command(&command) {
         if input.has_images() {

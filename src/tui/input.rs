@@ -354,6 +354,13 @@ impl Editor {
         self.expand_pastes(&self.expand_mentions(text))
     }
 
+    /// Whether the composer is typing a `!` shell command: the buffer
+    /// starts with `!`. The command runs locally and its output joins the
+    /// conversation; `@` mentions inside it are never expanded.
+    pub fn shell_mode(&self) -> bool {
+        self.buffer.first() == Some(&'!')
+    }
+
     /// Current slash-command token while the cursor is editing it.
     pub fn command_prefix(&self) -> Option<String> {
         if self.buffer.first() != Some(&'/') {
@@ -1716,6 +1723,20 @@ mod tests {
         let mut editor = Editor::default();
         editor.paste("mail me@example.com");
         assert_eq!(editor.mention_prefix(), None);
+    }
+
+    #[test]
+    fn shell_mode_detects_a_leading_bang() {
+        let mut editor = Editor::default();
+        assert!(!editor.shell_mode());
+        editor.paste("!ls -la");
+        assert!(editor.shell_mode());
+        editor.clear();
+        editor.paste("echo ! not a command");
+        assert!(!editor.shell_mode());
+        editor.clear();
+        editor.paste("!");
+        assert!(editor.shell_mode());
     }
 
     #[test]

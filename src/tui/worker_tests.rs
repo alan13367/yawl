@@ -422,3 +422,29 @@ fn submitted_long_paste_is_expanded_before_transcript_display() {
 
     assert_eq!(transcript.entries(), &[Entry::User(prompt)]);
 }
+
+#[test]
+fn shell_commands_typed_while_busy_wait_in_the_queue_instead_of_steering() {
+    let root = crate::test_support::unique_temp_dir("tui-busy-shell");
+    let agent = super::test_support::agent_in(&root);
+    let mut state = ViewState::from_agent(&agent);
+    let mut editor = Editor::default();
+    let steers = crate::agent::SteerInbox::default();
+    for text in ["!cargo test", "check the failing test"] {
+        editor.paste(text);
+        let EditAction::Submit(input) = editor.handle_key(Key::Enter) else {
+            panic!("expected a submission");
+        };
+        worker::handle_steering_while_busy(input, &mut state, &editor, &steers, agent.config())
+            .expect("steering is handled");
+    }
+    let queued: Vec<_> = state
+        .queued_inputs
+        .iter()
+        .map(|input| input.text.as_str())
+        .collect();
+    assert_eq!(queued, ["!cargo test"]);
+    let steered: Vec<_> = steers.drain().into_iter().map(|input| input.text).collect();
+    assert_eq!(steered, ["check the failing test"]);
+    let _ = std::fs::remove_dir_all(root);
+}

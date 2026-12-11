@@ -17,6 +17,7 @@ mod planning_shell;
 mod registry;
 mod shell;
 mod skills;
+pub(crate) mod user_command;
 mod user_input;
 pub(crate) mod verify;
 mod web;

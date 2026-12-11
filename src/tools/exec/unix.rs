@@ -13,7 +13,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use super::{ExecResult, Keep, RunOptions, drain_with};
+use super::{ExecResult, Keep, OutputKind, OutputSink, RunOptions, drain_with};
 
 /// The shell command for `script`: `sh -c`, with `PATH` replaced when given.
 pub(super) fn shell_command(script: &str, path: Option<&OsStr>) -> std::io::Result<Command> {
@@ -83,8 +83,26 @@ pub(super) fn run(mut cmd: Command, options: RunOptions<'_>) -> std::io::Result<
     let stop_readers = Arc::new(AtomicBool::new(false));
     let (stop_out, stop_err) = (Arc::clone(&stop_readers), Arc::clone(&stop_readers));
     let (keep_out, keep_err) = (options.stdout, options.stderr);
-    let out_handle = std::thread::spawn(move || drain(stdout, keep_out, &stop_out));
-    let err_handle = std::thread::spawn(move || drain(stderr, keep_err, &stop_err));
+    let out_sink = options.on_output.clone();
+    let err_sink = options.on_output.clone();
+    let out_handle = std::thread::spawn(move || {
+        drain(
+            stdout,
+            keep_out,
+            &stop_out,
+            OutputKind::Stdout,
+            out_sink.as_ref(),
+        )
+    });
+    let err_handle = std::thread::spawn(move || {
+        drain(
+            stderr,
+            keep_err,
+            &stop_err,
+            OutputKind::Stderr,
+            err_sink.as_ref(),
+        )
+    });
     // A blocking waiter reports the exit at once, so quick commands do not
     // pay a polling interval. It leaves the child a zombie until this thread
     // has finished signalling the group: reaping frees the pid, and a kill
@@ -247,8 +265,16 @@ fn wait_readable(pipe: &impl AsRawFd) {
     }
 }
 
-fn drain<R: Read + AsRawFd>(reader: R, keep: Keep, stop: &AtomicBool) -> String {
-    drain_with(reader, keep, stop, |reader| wait_readable(reader))
+fn drain<R: Read + AsRawFd>(
+    reader: R,
+    keep: Keep,
+    stop: &AtomicBool,
+    kind: OutputKind,
+    on_output: Option<&OutputSink>,
+) -> String {
+    drain_with(reader, keep, stop, kind, on_output, |reader| {
+        wait_readable(reader)
+    })
 }
 
 #[cfg(test)]
@@ -284,7 +310,15 @@ mod tests {
         set_nonblocking(&reader).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let reader_stop = Arc::clone(&stop);
-        let handle = std::thread::spawn(move || drain(reader, Keep::HeadAndTail, &reader_stop));
+        let handle = std::thread::spawn(move || {
+            drain(
+                reader,
+                Keep::HeadAndTail,
+                &reader_stop,
+                OutputKind::Stdout,
+                None,
+            )
+        });
         std::thread::sleep(Duration::from_millis(40));
         stop.store(true, Ordering::Release);
         let deadline = Instant::now() + Duration::from_secs(1);

@@ -78,7 +78,8 @@ impl CacheSlot {
 
         let mutable_index = transcript
             .streaming_index()
-            .or_else(|| transcript.running_tool_index());
+            .or_else(|| transcript.running_tool_index())
+            .or_else(|| transcript.live_shell_index());
         let frozen_boundary = mutable_index.unwrap_or(entries.len()).min(entries.len());
 
         let mut changed_from = None;

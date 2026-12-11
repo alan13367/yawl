@@ -140,6 +140,7 @@ fn run_git_output(
                 crate::tools::exec::Keep::Head(stdout_limit)
             },
             stderr: crate::tools::exec::Keep::All,
+            on_output: None,
         },
     )
     .map_err(|error| {

@@ -68,12 +68,26 @@ pub(super) enum TranscriptEvent {
     },
 }
 
+/// Output past this stays out of the live view of a `!` command; the
+/// recorded run keeps the head and tail of everything it printed.
+const LIVE_SHELL_LIMIT: usize = 128 * 1024;
+const LIVE_SHELL_TRUNCATED: &str = "\n[... live view truncated ...]";
+
+struct LiveShell {
+    index: usize,
+    script: String,
+    output: String,
+}
+
 pub(super) struct Transcript {
     entries: Vec<Entry>,
     streaming_entries_start: Option<usize>,
     streaming_assistant: Option<usize>,
     streaming_reasoning: Option<(ReasoningKind, usize)>,
     running_tool: Option<usize>,
+    /// The `!` command entry [`Transcript::shell_output`] grows while the
+    /// command runs. The run's recorded message replaces it when it settles.
+    live_shell: Option<LiveShell>,
     focused: bool,
     selected: Option<usize>,
     expansion_overrides: std::collections::BTreeMap<usize, bool>,
@@ -204,6 +218,7 @@ impl Transcript {
             streaming_assistant: None,
             streaming_reasoning: None,
             running_tool: None,
+            live_shell: None,
             focused: false,
             selected: None,
             expansion_overrides: std::collections::BTreeMap::new(),
@@ -477,6 +492,47 @@ impl Transcript {
         }
     }
 
+    /// Opens the live entry of a `!` command. It shows the command and its
+    /// output as the recorded run will, so settling only adds the ending.
+    pub(super) fn begin_shell(&mut self, script: &str) {
+        self.mark_progress();
+        self.entries
+            .push(Entry::User(Message::shell_run_text(script, "")));
+        let index = self.entries.len() - 1;
+        self.live_shell = Some(LiveShell {
+            index,
+            script: script.to_string(),
+            output: String::new(),
+        });
+        if self.focused {
+            self.selected = Some(index);
+        }
+    }
+
+    /// Appends streamed output to the live `!` entry, up to a bound so a
+    /// chatty command cannot grow the view without end.
+    pub(super) fn shell_output(&mut self, text: &str) {
+        let Some(live) = &mut self.live_shell else {
+            return;
+        };
+        if live.output.len() < LIVE_SHELL_LIMIT {
+            live.output.push_str(text);
+        } else if !live.output.ends_with(LIVE_SHELL_TRUNCATED) {
+            live.output.push_str(LIVE_SHELL_TRUNCATED);
+        } else {
+            return;
+        }
+        if let Some(entry) = self.entries.get_mut(live.index) {
+            *entry = Entry::User(Message::shell_run_text(&live.script, &live.output));
+        }
+        self.mark_progress();
+    }
+
+    /// The live `!` entry, which keeps changing until the run settles.
+    pub(super) fn live_shell_index(&self) -> Option<usize> {
+        self.live_shell.as_ref().map(|live| live.index)
+    }
+
     pub(super) fn push_steer(&mut self, content: String) {
         self.mark_progress();
         self.entries.push(Entry::Steer(content));
@@ -718,6 +774,41 @@ mod tests {
         assert!(transcript.hide_notice(0, "pairing"));
         assert!(transcript.entries()[0].is_hidden());
         assert!(matches!(&transcript.entries()[1], Entry::Notice(text) if text == "other"));
+    }
+
+    #[test]
+    fn shell_output_streams_into_the_live_entry_as_it_will_be_recorded() {
+        let mut transcript = Transcript::from_messages(&[]);
+        transcript.begin_shell("git status");
+        assert_eq!(transcript.live_shell_index(), Some(0));
+        transcript.shell_output("On branch main\n");
+        transcript.shell_output("``` nothing to commit");
+        assert_eq!(transcript.entries().len(), 1);
+        let recorded = Message::shell_run("git status", "On branch main\n``` nothing to commit");
+        assert_eq!(transcript.entries()[0], Entry::User(recorded.content));
+    }
+
+    #[test]
+    fn shell_output_without_a_live_entry_is_dropped() {
+        let mut transcript = Transcript::from_messages(&[Message::user("hi")]);
+        transcript.shell_output("ignored");
+        assert_eq!(transcript.entries(), [Entry::User("hi".into())]);
+        assert_eq!(transcript.live_shell_index(), None);
+    }
+
+    #[test]
+    fn shell_output_stops_growing_past_the_live_bound() {
+        let mut transcript = Transcript::from_messages(&[]);
+        transcript.begin_shell("yes");
+        transcript.shell_output(&"x".repeat(LIVE_SHELL_LIMIT));
+        transcript.shell_output("more");
+        transcript.shell_output("more");
+        let Entry::User(content) = &transcript.entries()[0] else {
+            panic!("expected the live shell entry");
+        };
+        assert!(content.contains(LIVE_SHELL_TRUNCATED));
+        assert!(!content.contains("more"));
+        assert_eq!(content.matches(LIVE_SHELL_TRUNCATED).count(), 1);
     }
 
     #[test]

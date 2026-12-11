@@ -263,10 +263,15 @@ pub(super) fn handle_steering_while_busy(
     steers: &SteerInbox,
     active_config: &Config,
 ) -> Result<(), Error> {
-    if input.text.trim().starts_with('/') {
-        state.notice(
-            "Commands cannot be sent as steering. They stay queued or run as usual with Enter.",
-        );
+    // Commands and `!` shell commands never reach the model as steering:
+    // they wait in the queue and run once the job settles.
+    let command = input.text.trim().starts_with('/');
+    if command || input.text.starts_with('!') {
+        if command {
+            state.notice(
+                "Commands cannot be sent as steering. They stay queued or run as usual with Enter.",
+            );
+        }
         let mut input = input;
         editor.expand_pastes_in_submission(&mut input);
         state.queued_inputs.push_back(input);

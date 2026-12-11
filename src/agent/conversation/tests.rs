@@ -572,6 +572,99 @@ fn failed_provider_does_not_persist_partial_assistant() {
 }
 
 #[test]
+fn shell_runs_are_recorded_as_user_messages() {
+    let mut test = TestAgent::new("shell-run");
+    test.agent
+        .record_shell_run("git status", "On branch main")
+        .expect("recording should succeed");
+    let messages = test.agent.messages();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].role, Role::User);
+    assert!(messages[0].starts_user_turn());
+    assert_eq!(
+        messages[0].content,
+        "$ git status\n\n```\nOn branch main\n```"
+    );
+}
+
+#[test]
+fn undoing_a_shell_run_keeps_the_previous_turns_files() {
+    let mut test = TestAgent::new("undo-shell-run");
+    let file = test.root.join("cwd").join("note.txt");
+    std::fs::write(&file, "before").expect("write");
+    // An earlier turn edits note.txt.
+    let checkpoints = test
+        .agent
+        .services
+        .checkpoints
+        .as_mut()
+        .expect("checkpoints");
+    checkpoints.snapshot().expect("snapshot");
+    checkpoints.remember_path(&file).expect("pre-image");
+    test.agent
+        .append_input_message(Message::user("edit the file"))
+        .expect("user");
+    test.agent
+        .append_input_message(Message::assistant("done".into(), vec![]))
+        .expect("assistant");
+    std::fs::write(&file, "after").expect("edit");
+    // A `!` run and the reply it gets.
+    let warning = test
+        .agent
+        .record_shell_run("echo hi", "hi")
+        .expect("recording should succeed");
+    assert_eq!(warning, None);
+    let steps = Rc::new(RefCell::new(VecDeque::from([text_step("you ran echo")])));
+    let mut resolve = scripted_resolve(steps, Rc::new(RefCell::new(Vec::new())));
+    test.agent
+        .run_with(TurnRequest::Prompt(None), &mut |_| {}, &mut resolve)
+        .expect("the reply runs");
+
+    let report = test.agent.undo_last_turn().expect("undo");
+    assert_eq!(report.dropped, 2);
+    let kept: Vec<_> = test
+        .agent
+        .messages()
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect();
+    assert_eq!(kept, ["edit the file", "done"]);
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("read"),
+        "after",
+        "undoing the run must not revert the earlier turn"
+    );
+
+    let report = test.agent.undo_last_turn().expect("second undo");
+    assert_eq!(report.dropped, 2);
+    assert_eq!(std::fs::read_to_string(&file).expect("read"), "before");
+}
+
+#[test]
+fn a_follow_up_turn_answers_the_recorded_shell_run() {
+    let mut test = TestAgent::new("shell-follow-up");
+    test.agent
+        .record_shell_run("cargo test", "test result: FAILED")
+        .expect("recording should succeed");
+    let steps = Rc::new(RefCell::new(VecDeque::from([text_step(
+        "the tests failed; here is why",
+    )])));
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let mut resolve = scripted_resolve(Rc::clone(&steps), Rc::clone(&requests));
+    assert!(
+        test.agent
+            .run_with(TurnRequest::Prompt(None), &mut |_| {}, &mut resolve)
+            .expect("the follow-up turn runs")
+    );
+    // The model was asked about the recorded run without a new prompt.
+    assert_eq!(requests.borrow()[0], vec![Role::User]);
+    let messages = test.agent.messages();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1].role, Role::Assistant);
+    assert_eq!(messages[1].content, "the tests failed; here is why");
+}
+
+#[test]
 fn a_failed_turn_continues_from_saved_history_without_a_new_prompt() {
     crate::set_interrupted(false);
     let mut test = TestAgent::new("continue-after-failure");
@@ -3475,6 +3568,97 @@ fn old_tool_output_is_shortened_before_compaction_is_needed() {
         contents(test.agent.messages())
     );
     assert_eq!(replayed.usage(), test.agent.session.usage());
+}
+
+/// Answers with text and records which tool results reached it with images.
+struct ImageWatcher(Rc<RefCell<Vec<String>>>);
+
+impl Provider for ImageWatcher {
+    fn stream_once(
+        &self,
+        request: &Request<'_>,
+        on_event: &mut dyn FnMut(ProviderEvent),
+    ) -> Result<(), Error> {
+        self.0.borrow_mut().extend(
+            request
+                .messages
+                .iter()
+                .filter(|message| !message.images.is_empty())
+                .map(|message| message.tool_call_id.clone().unwrap_or_default()),
+        );
+        on_event(ProviderEvent::TextDelta("looks right".into()));
+        on_event(ProviderEvent::Done);
+        Ok(())
+    }
+}
+
+#[test]
+fn the_model_sees_only_the_newest_screenshot_even_without_auto_compact() {
+    let mut test = TestAgent::new("superseded-images");
+    assert!(!test.agent.config.auto_compact);
+    let screenshot = |id: &str| {
+        Message::tool_result_with_images(
+            id,
+            "browser",
+            format!("screenshot {id}"),
+            vec![crate::provider::ImageContent {
+                media_type: "image/png".into(),
+                data: "aGVsbG8=".into(),
+            }],
+            false,
+        )
+    };
+    test.agent
+        .append_input_message(Message::user("draw a koi"))
+        .expect("user");
+    for id in ["old", "new"] {
+        test.agent
+            .append_input_message(Message::assistant(
+                String::new(),
+                vec![call(id, "browser", "{}")],
+            ))
+            .expect("assistant");
+        test.agent
+            .append_input_message(screenshot(id))
+            .expect("tool result");
+    }
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let watcher = Rc::clone(&seen);
+    test.agent
+        .run_with(
+            prompt("is it done?"),
+            &mut |_| {},
+            &mut |_: &str, _: &Config| {
+                Ok::<(Box<dyn Provider>, String), Error>((
+                    Box::new(ImageWatcher(Rc::clone(&watcher))),
+                    "test".into(),
+                ))
+            },
+        )
+        .expect("turn should run");
+    assert_eq!(*seen.borrow(), ["new"]);
+
+    let old = |messages: &[Message]| {
+        messages
+            .iter()
+            .find(|message| message.tool_call_id.as_deref() == Some("old"))
+            .map(|message| message.content.clone())
+    };
+    assert_eq!(
+        old(test.agent.messages()).as_deref(),
+        Some("screenshot old\n[image removed: a later browser call returned a newer one]")
+    );
+    let id = test.agent.session.id.clone();
+    let replayed = Session::open(&test.sessions_dir, &id).expect("reopen");
+    assert_eq!(old(replayed.messages()), old(test.agent.messages()));
+    assert!(
+        replayed
+            .messages()
+            .iter()
+            .any(|message| message.tool_call_id.as_deref() == Some("new")
+                && message.images.len() == 1)
+    );
 }
 
 #[test]

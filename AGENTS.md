@@ -54,6 +54,7 @@ Never spawn subagents if not explicitly requested by the user.
 - `src/tui/git/repository.rs`, `git/jobs.rs`, `git/operations.rs`: Git subprocess execution and data loading, cancellable workers, UI result merging, and blocking repository actions
 - `src/tui/git/input.rs`, `git/init.rs`, `git/render.rs`, `git/diff.rs`: dashboard input and commit editing, repository initialization, panel rendering, and diff wrapping/highlighting
 - `src/tui/processes.rs`, `subagents.rs`, `connection.rs`, `dashboard.rs`: background-process and subagent dashboards, the provider connection flow shared by `/connect` and first-run setup (it shows screens through `ConnectView`), and shared dashboard layout
+- `src/tui/shell.rs`: `!` shell mode on the worker thread: runs the composer's command through `tools/user_command.rs`, decodes each output stream into the live transcript entry, records the run, and decides whether the model replies
 - `src/tui/setup.rs`: screens shown before a session starts, provider setup and the project trust question, as pickers behind a `Surface`. `setup/screen.rs` draws them full screen under the wordmark; `setup/lines.rs` asks numbered prompts on stderr for piped input
 - `src/tui/remote.rs`: `/remote` command, merged host/remote input reader, and host lock screen
 - `src/tui/remote/hub.rs`, `remote/server.rs`, `remote/http.rs`, `remote/address.rs`, `remote/qr.rs`: shared session state and input wake-ups between UI and server threads, pairing and SSE/POST routes, minimal keep-alive HTTP/1.1, Tailscale address discovery with pairing secrets, and the QR encoder for the pairing link. `remote/index.html` is the embedded page for phones and computers
@@ -73,7 +74,8 @@ Never spawn subagents if not explicitly requested by the user.
 - `src/tools/orchestration.rs`: subagent spawn/send/wait/cancel/list entries and dispatch
 - `src/tools/skills.rs`: `read_skill` entry and execution
 - `src/tools/verify.rs`: runs `verify_command` and says which paths are documents it can ignore
-- `src/tools/exec.rs`: the one child-process runner (tools, Git inspection, the Git dashboard, and `/undo` checkpoints): process trees, deadlines, cancellation, head/tail output capture, and `shell_command`, which builds every shell invocation
+- `src/tools/user_command.rs`: runs a command typed after `!` in the composer: the shell, the deadline, live output, and the bounded text the conversation records
+- `src/tools/exec.rs`: the one child-process runner (tools, `!` commands, Git inspection, the Git dashboard, and `/undo` checkpoints): process trees, deadlines, cancellation, head/tail output capture, and `shell_command`, which builds every shell invocation
 - `src/tools/exec/unix.rs`, `exec/windows.rs`, `exec/git_bash.rs`: sessions and process groups with nonblocking pipes; Job Objects, suspended starts, and `PeekNamedPipe` polling; and Git for Windows `bash.exe` discovery and command-line quoting
 - `src/tools/planning_shell.rs`, `src/tools/user_input.rs`: gated planning inspection and interactive question broker
 - `src/tools/web.rs`: web tool facade with the shared HTTP agent, bounded body reads, cancellation, and untrusted-content delimiters
@@ -94,7 +96,7 @@ Never spawn subagents if not explicitly requested by the user.
 - `src/skills.rs`, `src/trust.rs`, `src/image.rs`: skill discovery, project skill trust, and image input
 - `src/text.rs`: terminal-safe text: the one rule for which characters (controls and bidirectional overrides) must not reach the terminal, and `json_line`, which escapes them in machine-readable output
 - `src/session.rs`, `src/session/state.rs`: append-only session logs that own the conversation history. Every change is an event written first and then applied by `SessionState::apply`, the one reducer replay also uses
-- `src/session/recovery.rs`, `src/session/plans.rs`, `src/session/index.rs`, `src/compaction.rs`, `src/checkpoint.rs`: recovery records, saved plan revisions and implementation handoffs, session-list metadata caching, compaction summaries and old tool-output shortening, and `/undo` pre-images of the files the file tools touch, with a report of what else changed
+- `src/session/recovery.rs`, `src/session/plans.rs`, `src/session/index.rs`, `src/compaction.rs`, `src/checkpoint.rs`: recovery records, saved plan revisions and implementation handoffs, session-list metadata caching, compaction summaries, shortening of old tool output, removal of tool images a later call replaced, and `/undo` pre-images of the files the file tools touch, with a report of what else changed
 - `README.md`: user-facing behavior, contracts, and a concise architecture map
 
 Most tests live in `#[cfg(test)]` modules beside their implementation. TUI cross-module tests use focused `*_tests.rs` modules under `src/tui/` so production visibility stays narrow. `src/test_support.rs` holds crate-wide test helpers (unique temp directories and local HTTP request and response writers), and `src/tui/test_support.rs` holds the agent fixture shared by TUI tests. Git unit tests follow their owning child modules; `src/tui/git/test_support.rs` contains shared test-only repository helpers, and `src/tui/git_tests.rs` covers dashboard behavior across children.

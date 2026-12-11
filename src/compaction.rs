@@ -3,8 +3,11 @@
 //! retaining up to ~10 recent messages within an estimated token budget. The
 //! latest undoable user prompt is also retained so `/undo` keeps its
 //! checkpoint anchor. The session JSONL keeps the full original history;
-//! compaction is recorded as an event that the session applies.
+//! compaction is recorded as an event that the session applies. Shortening
+//! old tool output and dropping images a newer one replaced are recorded the
+//! same way.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -84,6 +87,48 @@ pub(crate) fn shorten_tool_outputs(messages: &mut [Message], keep_chars: usize) 
             message.images.clear();
         }
     }
+}
+
+/// Tool results whose images a later step's call of the same tool replaced.
+/// Shown a run of near-identical screenshots, a small model can mix them up
+/// and keep seeing a detail it already removed, so each tool keeps only the
+/// images from its newest step. Results from one step stay together, so a
+/// call that returns several images, or parallel calls compared side by
+/// side, keep them all. Images the user attached are never touched.
+pub(crate) fn superseded_images(messages: &[Message]) -> Vec<usize> {
+    let mut step = 0;
+    let mut newest = BTreeMap::new();
+    let mut found = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        match message.role {
+            Role::Assistant => step = index,
+            Role::Tool if !message.images.is_empty() => {
+                let tool = message.tool_name.as_deref().unwrap_or_default();
+                newest.insert(tool, step);
+                found.push((index, tool, step));
+            }
+            Role::Tool | Role::User => {}
+        }
+    }
+    found
+        .into_iter()
+        .filter(|(_, tool, step)| newest.get(tool) != Some(step))
+        .map(|(index, _, _)| index)
+        .collect()
+}
+
+/// Applies a recorded [`superseded_images`] decision to one message. The
+/// session reducer calls this for live sessions and replay alike.
+pub(crate) fn retire_images(message: &mut Message) {
+    if message.images.is_empty() {
+        return;
+    }
+    message.images.clear();
+    let tool = message.tool_name.as_deref().unwrap_or("tool");
+    let _ = write!(
+        message.content,
+        "\n[image removed: a later {tool} call returned a newer one]"
+    );
 }
 
 /// Which messages to shorten and about how many tokens that frees.
@@ -492,6 +537,74 @@ mod tests {
             shortened_output(&Message::assistant(bulky, vec![]), 300),
             None
         );
+    }
+
+    fn image() -> crate::provider::ImageContent {
+        crate::provider::ImageContent {
+            media_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+        }
+    }
+
+    fn image_result(id: &str, tool: &str) -> Message {
+        Message::tool_result_with_images(id, tool, format!("{tool} {id}"), vec![image()], false)
+    }
+
+    fn calls(calls: &[(&str, &str)]) -> Message {
+        Message::assistant(
+            String::new(),
+            calls
+                .iter()
+                .map(|(id, name)| ToolCall {
+                    id: (*id).into(),
+                    name: (*name).into(),
+                    arguments: "{}".into(),
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn only_the_newest_step_of_each_tool_keeps_its_images() {
+        let mut mockup = Message::user("make the page match this");
+        mockup.images.push(image());
+        let mut messages = vec![
+            mockup,
+            calls(&[("1", "browser")]),
+            image_result("1", "browser"),
+            calls(&[("2", "browser"), ("3", "read_file")]),
+            image_result("2", "browser"),
+            image_result("3", "read_file"),
+            // Two screenshots from one step are compared, not replaced.
+            calls(&[("4", "browser"), ("5", "browser")]),
+            image_result("4", "browser"),
+            image_result("5", "browser"),
+            // A result without a screenshot replaces nothing.
+            calls(&[("6", "browser")]),
+            Message::tool_result("6", "browser", "clicked".into(), false),
+        ];
+        let superseded = superseded_images(&messages);
+        assert_eq!(superseded, [2, 4]);
+
+        for index in superseded {
+            retire_images(&mut messages[index]);
+        }
+        assert_eq!(
+            messages[2].content,
+            "browser 1\n[image removed: a later browser call returned a newer one]"
+        );
+        assert!(messages[2].images.is_empty() && messages[4].images.is_empty());
+        for kept in [0, 5, 7, 8] {
+            assert_eq!(messages[kept].images.len(), 1, "message {kept}");
+        }
+        assert!(superseded_images(&messages).is_empty());
+        // Shortening later finds no image left to remove.
+        assert_eq!(shortened_output(&messages[2], SHORTEN_KEEP_CHARS), None);
+
+        // Applying the decision again, as a damaged log might, adds nothing.
+        let before = messages[2].content.clone();
+        retire_images(&mut messages[2]);
+        assert_eq!(messages[2].content, before);
     }
 
     #[test]

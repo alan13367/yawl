@@ -35,6 +35,55 @@ fn goal_submission_expands_long_pastes_for_the_agent() {
 }
 
 #[test]
+fn shell_submissions_start_a_shell_job() {
+    let root = crate::test_support::unique_temp_dir("tui-shell-command");
+    let agent = super::test_support::agent_in(&root);
+    let mut state = ViewState::from_agent(&agent);
+    let mut editor = Editor::default();
+
+    editor.paste("!echo hello");
+    let EditAction::Submit(input) = editor.handle_key(Key::Enter) else {
+        panic!("expected a submission");
+    };
+    assert!(matches!(
+        handle_shell_submission(&mut editor, &input, &mut state),
+        Some(Submitted::Start(Job::Shell { script })) if script == "echo hello"
+    ));
+
+    // An empty command is noticed and restored to the draft instead.
+    editor.paste("!");
+    let EditAction::Submit(input) = editor.handle_key(Key::Enter) else {
+        panic!("expected a submission");
+    };
+    assert!(matches!(
+        handle_shell_submission(&mut editor, &input, &mut state),
+        Some(Submitted::Handled)
+    ));
+    assert_eq!(editor.text(), "!");
+    assert!(
+        state
+            .transcript
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, Entry::Notice(text) if text.contains("after !")))
+    );
+
+    // Ordinary prompts are left to the rest of the submission flow, and so
+    // is a `!` after spaces: the composer did not show it as shell mode.
+    for prompt in ["a plain prompt", "  !echo hi"] {
+        editor.clear();
+        editor.paste(prompt);
+        assert!(!editor.shell_mode());
+        let EditAction::Submit(input) = editor.handle_key(Key::Enter) else {
+            panic!("expected a submission");
+        };
+        assert!(handle_shell_submission(&mut editor, &input, &mut state).is_none());
+    }
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn turning_the_browser_on_without_one_offers_the_download() {
     let root = crate::test_support::unique_temp_dir("tui-browser-setting");
     let mut agent = super::test_support::agent_in(&root);

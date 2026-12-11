@@ -663,6 +663,7 @@ fn run_git_keeping(
             timeout: Some(timeout),
             stdout,
             stderr: crate::tools::exec::Keep::All,
+            on_output: None,
         },
     )
     .map_err(|error| {

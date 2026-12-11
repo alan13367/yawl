@@ -455,11 +455,20 @@ pub(super) fn build_frame_with_images(
         ));
     }
     frame.extend(activity_rows);
-    let text_box_color = foreground_color(state.accent_color);
+    // Enter runs a `!` command, or queues it while a job runs; an answer
+    // to a question is only text.
+    let shell_mode = state.question.is_none() && editor.shell_mode();
+    let text_box_color = foreground_color(if shell_mode {
+        theme::shell_color(state.accent_color)
+    } else {
+        state.accent_color
+    });
     let composer_label = if state.question.is_some() {
         Some("Your input")
     } else if plan_handoff {
         Some("Plan ready")
+    } else if shell_mode {
+        Some("Shell")
     } else if state.turn_started.is_some()
         && let Some(phase) = state.plan_phase
     {

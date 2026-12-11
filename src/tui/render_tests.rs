@@ -104,6 +104,51 @@ fn frame_keeps_input_and_status_pinned() {
 }
 
 #[test]
+fn shell_mode_recolors_the_composer_and_labels_it() {
+    let mut state = ViewState {
+        transcript: Transcript::from_messages(&[crate::provider::Message::assistant(
+            "hello".into(),
+            Vec::new(),
+        )]),
+        ..ViewState::test_default()
+    };
+    let mut editor = Editor::default();
+    let shell_border = foreground_color(super::theme::shell_color(state.accent_color));
+    assert_ne!(shell_border, foreground_color(state.accent_color));
+
+    let (frame, _) = build_frame(&mut state, &editor, 40, 12);
+    assert!(!frame.join("\n").contains(&shell_border));
+
+    editor.paste("!git status");
+    let (frame, _) = build_frame(&mut state, &editor, 40, 12);
+    let joined = frame.join("\n");
+    assert!(joined.contains(&shell_border));
+    assert!(markdown::strip_ansi(&joined).contains(" Shell "));
+
+    // While a turn runs, Enter queues a `!` command, so it still shows.
+    state.turn_started = Some(std::time::Instant::now());
+    let (frame, _) = build_frame(&mut state, &editor, 40, 12);
+    assert!(frame.join("\n").contains(&shell_border));
+}
+
+#[test]
+fn a_running_shell_command_shows_its_output_as_it_arrives() {
+    let mut state = ViewState::test_default();
+    let editor = Editor::default();
+    state.transcript.begin_shell("cargo test");
+    let (frame, _) = build_frame(&mut state, &editor, 60, 16);
+    assert!(markdown::strip_ansi(&frame.join("\n")).contains("$ cargo test"));
+
+    // The first frame rendered the entry; later output must still show.
+    state.transcript.shell_output("running 3 tests\n");
+    let (frame, _) = build_frame(&mut state, &editor, 60, 16);
+    assert!(markdown::strip_ansi(&frame.join("\n")).contains("running 3 tests"));
+    state.transcript.shell_output("test result: ok");
+    let (frame, _) = build_frame(&mut state, &editor, 60, 16);
+    assert!(markdown::strip_ansi(&frame.join("\n")).contains("test result: ok"));
+}
+
+#[test]
 fn pasted_image_tag_uses_a_distinct_composer_color() {
     let mut state = empty_session_state();
     state.accent_color = UiColor::parse("blue").expect("blue accent");

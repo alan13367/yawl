@@ -389,6 +389,53 @@ pub(super) fn ink(color: UiColor) -> UiColor {
     })
 }
 
+/// The composer border while a `!` command is typed: green, the usual
+/// shell color, unless the accent is near green. Then it is whichever
+/// fallback differs most from the accent, so shell mode never looks like
+/// the normal composer. Gray and white accents have no hue to clash with.
+pub(super) fn shell_color(accent: UiColor) -> UiColor {
+    const GREEN: UiColor = UiColor::new(148, 226, 121);
+    const FALLBACKS: [UiColor; 2] = [UiColor::new(240, 160, 96), UiColor::new(190, 149, 255)];
+    /// Hues closer than this read as one color family.
+    const MIN_HUE_DISTANCE: f64 = 60.0;
+    let Some(accent_hue) = hue(accent) else {
+        return GREEN;
+    };
+    let distance = |color| hue(color).map_or(180.0, |hue| hue_distance(hue, accent_hue));
+    if distance(GREEN) >= MIN_HUE_DISTANCE {
+        return GREEN;
+    }
+    FALLBACKS
+        .into_iter()
+        .max_by(|first, second| distance(*first).total_cmp(&distance(*second)))
+        .unwrap_or(GREEN)
+}
+
+/// A color's hue in degrees, or `None` for grays, whose hue is noise.
+fn hue(color: UiColor) -> Option<f64> {
+    let [red, green, blue] = [color.red, color.green, color.blue].map(i32::from);
+    let max = red.max(green).max(blue);
+    let chroma = max - red.min(green).min(blue);
+    if chroma < 24 {
+        return None;
+    }
+    let chroma = f64::from(chroma);
+    let sector = if max == red {
+        f64::from(green - blue) / chroma
+    } else if max == green {
+        f64::from(blue - red) / chroma + 2.0
+    } else {
+        f64::from(red - green) / chroma + 4.0
+    };
+    Some((sector * 60.0).rem_euclid(360.0))
+}
+
+/// Degrees between two hues around the color wheel.
+fn hue_distance(first: f64, second: f64) -> f64 {
+    let difference = (first - second).abs();
+    difference.min(360.0 - difference)
+}
+
 /// WCAG contrast ratio between two colors.
 fn contrast(first: UiColor, second: UiColor) -> f64 {
     let (first, second) = (luminance(first), luminance(second));
@@ -423,6 +470,41 @@ mod tests {
             .map(|channel| channel.parse::<u8>().expect("channel"))
             .collect::<Vec<_>>();
         UiColor::new(channels[0], channels[1], channels[2])
+    }
+
+    #[test]
+    fn shell_color_stays_green_unless_the_accent_is_near_green() {
+        let named = |name| UiColor::parse(name).expect("palette color");
+        let green = shell_color(UiColor::WHITE);
+        for name in [
+            "gray", "red", "orange", "yellow", "cyan", "blue", "purple", "pink",
+        ] {
+            assert_eq!(shell_color(named(name)), green, "{name} accent");
+        }
+        assert_ne!(shell_color(named("green")), green);
+    }
+
+    #[test]
+    fn shell_color_differs_in_hue_from_every_accent() {
+        // A saturated color at `degrees` around the wheel.
+        let from_hue = |degrees: f64| {
+            let channel = |n: f64| {
+                let k = (n + degrees / 60.0) % 6.0;
+                (230.0 * (1.0 - k.min(4.0 - k).clamp(0.0, 1.0))) as u8
+            };
+            UiColor::new(channel(5.0), channel(3.0), channel(1.0))
+        };
+        for step in 0..72 {
+            let accent = from_hue(f64::from(step) * 5.0);
+            let shell = shell_color(accent);
+            let (Some(accent_hue), Some(shell_hue)) = (hue(accent), hue(shell)) else {
+                panic!("saturated colors have a hue");
+            };
+            assert!(
+                hue_distance(accent_hue, shell_hue) >= 60.0,
+                "accent {accent:?} gets shell border {shell:?}"
+            );
+        }
     }
 
     #[test]

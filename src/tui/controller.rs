@@ -51,6 +51,9 @@ pub(super) enum Job {
     Deferred,
     /// Fetches a browser for the `browser` tool.
     DownloadBrowser,
+    /// A command typed after `!` in the composer. The model replies once
+    /// it is recorded, unless the user canceled it.
+    Shell { script: String },
 }
 
 enum JobOutcome {
@@ -58,6 +61,8 @@ enum JobOutcome {
     Compact(Result<(), Error>),
     Deferred(Result<Option<bool>, Error>),
     DownloadBrowser(Result<std::path::PathBuf, String>),
+    /// A recorded run's checkpoint warning, or why the run failed.
+    Shell(Result<Option<String>, String>),
 }
 
 /// A job in progress and the busy-mode view of the agent: handles the UI
@@ -225,6 +230,10 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
             Job::Compact => self.state.apply(Update::Compacting),
             Job::Deferred => self.state.begin_turn("delivering subagent results"),
             Job::DownloadBrowser => self.state.apply(Update::DownloadingBrowser(0)),
+            Job::Shell { script } => {
+                self.state.transcript.begin_shell(script);
+                self.state.activity = "running command".into();
+            }
         }
         self.draw()?;
         let active_config = agent.config().clone();
@@ -258,6 +267,9 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
                             })
                         },
                     ))
+                }
+                Job::Shell { script } => {
+                    JobOutcome::Shell(super::shell::run(agent, &script, &progress))
                 }
             };
             (agent, outcome)
@@ -315,6 +327,7 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
         // Tool time is recorded after the last request of an interrupted turn.
         self.state.usage = agent.usage();
         hand_back_busy_changes(agent, &mut self.state, &job.active_config);
+        let mut shell_follow_up = false;
         match outcome {
             JobOutcome::Turn(result) => self.finish_turn(agent, result),
             JobOutcome::Compact(result) => {
@@ -336,6 +349,10 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
                     Err(error) => format!("Browser not installed: {error}."),
                 });
             }
+            JobOutcome::Shell(result) => {
+                shell_follow_up =
+                    self.finish_shell(agent, result, job.cancellation.is_canceled())?;
+            }
             JobOutcome::Deferred(result) => {
                 match result {
                     Ok(Some(true) | None) => {}
@@ -355,7 +372,40 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
         }
         self.agent = Some(agent);
         self.needs_draw = true;
+        if shell_follow_up {
+            // The model replies to the recorded run, so a failed command gets
+            // an explanation without the user asking.
+            self.start_job(Job::Turn {
+                displayed: None,
+                request: TurnRequest::Prompt(None),
+            })?;
+        }
         Ok(())
+    }
+
+    /// Settles a `!` run and says whether the model should reply to it.
+    fn finish_shell(
+        &mut self,
+        agent: &Agent,
+        result: Result<Option<String>, String>,
+        canceled: bool,
+    ) -> Result<bool, Error> {
+        crate::set_interrupted(false);
+        self.state.activity.clear();
+        self.state.rebuild_transcript(agent.messages());
+        let reply = super::shell::wants_reply(&result, canceled);
+        match result {
+            Ok(None) => {}
+            Ok(Some(warning)) => self.state.notice(warning),
+            Err(error) => self.state.notice(format!("{error}.")),
+        }
+        self.state.context_tokens = agent.context_tokens();
+        // A reply rings the bell when it settles instead.
+        if !reply {
+            notify_settled(&mut self.terminal, &self.state);
+        }
+        self.draw()?;
+        Ok(reply)
     }
 
     fn finish_turn(&mut self, agent: &Agent, result: Result<bool, Error>) {

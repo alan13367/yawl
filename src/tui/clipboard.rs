@@ -337,6 +337,7 @@ fn platform_read(path: &Path) -> Result<(), String> {
             timeout: Some(POWERSHELL_TIMEOUT),
             stdout: Keep::Head(1024),
             stderr: Keep::Head(2048),
+            on_output: None,
         },
     );
     match result {

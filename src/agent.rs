@@ -55,6 +55,16 @@ impl Agent {
         self.conversation.messages()
     }
 
+    /// Records a command the user ran with `!` and its output as a turn of
+    /// its own. Returns a warning when its `/undo` checkpoint failed.
+    pub(crate) fn record_shell_run(
+        &mut self,
+        script: &str,
+        output: &str,
+    ) -> Result<Option<String>, Error> {
+        self.conversation.record_shell_run(script, output)
+    }
+
     /// A note about history the session log could not restore.
     pub(crate) fn session_warning(&self) -> Option<String> {
         self.conversation.session_warning()
