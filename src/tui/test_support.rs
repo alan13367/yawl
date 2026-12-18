@@ -12,6 +12,7 @@ pub(super) fn agent_in(root: &Path) -> Agent {
         model: Some("test".into()),
         home_dir: root.join("home/.yawl"),
         project_dir: root.join("project/.yawl"),
+        work_dir: root.join("project"),
         ..Config::test_default()
     };
     let cwd = root.join("project");

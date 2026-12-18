@@ -131,6 +131,8 @@ impl ToolOutcome {
 }
 
 pub struct Registry {
+    /// Where tools run and what relative paths in their arguments mean.
+    work_dir: std::path::PathBuf,
     output_directory: std::path::PathBuf,
     pub(super) entries: Vec<Arc<ToolEntry>>,
     pub warnings: Vec<String>,
@@ -254,6 +256,7 @@ impl Registry {
             .then(|| browser::find(&config.home_dir))
             .flatten();
         let mut registry = Registry {
+            work_dir: config.work_dir.clone(),
             output_directory: config.home_dir.join("artifacts/tool-output"),
             entries: cache.builtins(config, background.is_some(), browser.is_some()),
             warnings: Vec::new(),
@@ -288,14 +291,15 @@ impl Registry {
                 config.project_skills_trusted(),
             ),
         ] {
-            let (tools, warnings) = custom::scan_dir(&dir, scope, trusted, cache.manifests());
+            let (tools, warnings) =
+                custom::scan_dir(&dir, scope, &config.work_dir, trusted, cache.manifests());
             registry.warnings.extend(warnings);
             for entry in tools {
                 if reserved_tool_name(config.web_browsing, config.browser, &entry.spec.name) {
                     if let ToolImpl::Custom(tool) = &entry.imp {
                         registry.warnings.push(format!(
                             "{}: tool name '{}' is reserved by Yawl",
-                            tool.path.display(),
+                            tool.scope.shown(&tool.path, &config.work_dir),
                             entry.spec.name
                         ));
                     }
@@ -480,7 +484,11 @@ impl Registry {
             .map(|e| {
                 let origin = match &e.imp {
                     ToolImpl::Custom(tool) => {
-                        format!("{} tool · {}", tool.scope.label(), tool.path.display())
+                        format!(
+                            "{} tool · {}",
+                            tool.scope.label(),
+                            tool.scope.shown(&tool.path, &self.work_dir)
+                        )
                     }
                     ToolImpl::Subagent(_) => "orchestration".to_string(),
                     ToolImpl::ReadSkill => "skills".to_string(),
@@ -547,32 +555,36 @@ impl Registry {
             Ok(v) => v,
             Err(e) => return ToolOutcome::error(format!("invalid tool arguments json: {e}")),
         };
+        let work_dir = self.work_dir.as_path();
         let mut outcome = match &entry.imp {
-            ToolImpl::Shell if self.planning_only => match planning_shell::prepare(&args) {
+            ToolImpl::Shell if self.planning_only => match planning_shell::prepare(&args, work_dir)
+            {
                 Ok(args) => shell::execute_with_path(
                     &args,
                     None,
-                    planning_shell::inspection_path().as_deref(),
+                    work_dir,
+                    planning_shell::inspection_path(work_dir).as_deref(),
                 ),
                 Err(error) => ToolOutcome::error(error),
             },
-            ToolImpl::Shell => shell::execute(&args, self.background.as_ref()),
+            ToolImpl::Shell => shell::execute(&args, self.background.as_ref(), work_dir),
             ToolImpl::ShellList => shell::list(self.background.as_ref()),
             ToolImpl::ShellOutput => shell::output(self.background.as_ref(), &args),
             ToolImpl::ShellStop => shell::stop(self.background.as_ref(), &args),
-            ToolImpl::ReadFile => files::read_file_for_model(&args, supports_images),
-            ToolImpl::ListFiles => files::discover(&args, false),
-            ToolImpl::SearchFiles => files::discover(&args, true),
-            ToolImpl::GitInspect => git::inspect(&args),
+            ToolImpl::ReadFile => files::read_file_for_model(&args, work_dir, supports_images),
+            ToolImpl::ListFiles => files::discover(&args, work_dir, false),
+            ToolImpl::SearchFiles => files::discover(&args, work_dir, true),
+            ToolImpl::GitInspect => git::inspect(&args, work_dir),
             ToolImpl::ReadSkill => skills::read(&self.skills, &args),
-            ToolImpl::WriteFile => files::write_file(&args),
-            ToolImpl::EditFile => files::edit_file(&args),
+            ToolImpl::WriteFile => files::write_file(&args, work_dir),
+            ToolImpl::EditFile => files::edit_file(&args, work_dir),
             ToolImpl::WebSearch => web::execute(self.web.as_ref(), &args, true),
             ToolImpl::WebFetch => web::execute(self.web.as_ref(), &args, false),
             ToolImpl::Browser => browser::execute(
                 self.browser.as_deref(),
                 &self.browser_page,
                 &args,
+                work_dir,
                 supports_images,
             ),
             ToolImpl::GoalComplete => mode::non_empty_arg(&args, "result", GOAL_COMPLETE_TOOL_NAME),
@@ -591,7 +603,7 @@ impl Registry {
                 Some(toolsmith) => toolsmith.define(&args),
                 None => ToolOutcome::error("define_tool is not available here"),
             },
-            ToolImpl::Custom(tool) => tool.run(name, &args, session_id),
+            ToolImpl::Custom(tool) => tool.run(name, &args, work_dir, session_id),
             ToolImpl::Subagent(tool) => {
                 orchestration::execute(self.subagents.as_ref(), *tool, &args)
             }
@@ -670,6 +682,121 @@ mod tests {
             project_dir,
             ..Config::test_default()
         }
+    }
+
+    /// One process can hold agents for several projects, so no tool may fall
+    /// back to the process's directory.
+    #[test]
+    fn every_tool_works_in_its_own_agents_project() {
+        let root = temp_path("work-dirs");
+        let projects = ["one", "two"].map(|name| {
+            let work_dir = root.join(name);
+            std::fs::create_dir_all(work_dir.join("src")).expect("project directory");
+            let work_dir = crate::paths::canonicalize(&work_dir).expect("canonical project");
+            let git = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&work_dir)
+                .status()
+                .expect("git runs");
+            assert!(git.success());
+            write_manifest(
+                &work_dir.join(".yawl/tools"),
+                "whereami",
+                json!({"description": "d", "command": "cat ./name.txt"}),
+            );
+            let config = Config {
+                project_skills_trusted: true,
+                work_dir: work_dir.clone(),
+                ..registry_config(root.join("home"), work_dir.join(".yawl"))
+            };
+            let mut cache = CatalogCache::default();
+            let mut main = Registry::scan_with_background(
+                &config,
+                &mut cache,
+                BackgroundProcessManager::default(),
+            );
+            main.advertise_define_tool(&config, &mut cache);
+            let allowed = ["list_files", "search_files", "git_inspect"].map(str::to_string);
+            let child = Registry::scan_for_child(&config, &mut cache, Some(&allowed));
+            (name, work_dir, main, child)
+        });
+        let run = |registry: &Registry, tool: &str, args: Value| {
+            let outcome = registry.execute(tool, &args.to_string(), "s", false);
+            assert!(!outcome.is_error, "{tool}: {}", outcome.content);
+            outcome.content
+        };
+        for (name, _, main, _) in &projects {
+            let args = json!({"path": "name.txt", "content": "draft"});
+            assert_eq!(run(main, "write_file", args), "created name.txt (5 bytes)");
+            run(
+                main,
+                "edit_file",
+                json!({"path": "name.txt", "old_string": "draft", "new_string": name}),
+            );
+            run(
+                main,
+                "write_file",
+                json!({"path": "src/deep/file.rs", "content": format!("project {name}")}),
+            );
+        }
+        for (name, work_dir, main, child) in &projects {
+            let name = *name;
+            let on_disk = std::fs::read_to_string(work_dir.join("name.txt"));
+            assert_eq!(on_disk.expect("written in the project"), name);
+            for args in [
+                json!({"path": "name.txt"}),
+                json!({"path": "name.txt", "offset": 0}),
+            ] {
+                assert!(run(main, "read_file", args).ends_with(name));
+            }
+            assert_eq!(
+                run(main, "shell", json!({"command": "cat name.txt"})).trim(),
+                name
+            );
+            assert_eq!(run(main, "whereami", json!({})).trim(), name);
+            run(
+                main,
+                "shell",
+                json!({"command": "cat name.txt", "background": true}),
+            );
+            let output = run(main, "shell_output", json!({"id": "bg-1", "wait_secs": 10}));
+            assert!(output.contains(name), "{output}");
+
+            // Paths come back relative, the way they were asked for.
+            assert_eq!(
+                run(child, "list_files", json!({"path": "src"})),
+                "src/deep/file.rs"
+            );
+            assert_eq!(
+                run(
+                    child,
+                    "search_files",
+                    json!({"path": "src", "query": "project"})
+                ),
+                format!("src/deep/file.rs:1:1: project {name}")
+            );
+            let status = run(child, "git_inspect", json!({"operation": "status"}));
+            assert!(status.contains("name.txt"), "{status}");
+
+            let tools = main.describe_all();
+            let origin = tools.iter().find(|(tool, _, _)| tool == "whereami");
+            let shown = std::path::Path::new(".yawl/tools").join("whereami.json");
+            assert_eq!(
+                origin.expect("custom tool").2,
+                format!("project tool · {}", shown.display())
+            );
+            let report = run(
+                main,
+                "define_tool",
+                json!({"name": "made", "description": "d", "command": "true", "scope": "project"}),
+            );
+            assert!(work_dir.join(".yawl/tools/made.json").is_file());
+            assert!(
+                !report.contains(&work_dir.display().to_string()),
+                "{report}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

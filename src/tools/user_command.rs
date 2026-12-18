@@ -11,7 +11,7 @@ use super::output;
 /// Long enough for a full build or test suite; `Esc` stops a run sooner.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
-/// Runs `script` with `sh -c` (Git Bash on Windows), handing each output
+/// Runs `script` in `work_dir` with `sh -c` (Git Bash on Windows), handing each output
 /// chunk to `on_output` as it arrives, and returns the text to record:
 /// everything the command printed, even before an interrupt or a timeout,
 /// then how it ended. Long output is saved under `output_dir` and recorded
@@ -22,12 +22,13 @@ pub(crate) const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Returns the I/O error when the shell cannot start.
 pub(crate) fn run(
     script: &str,
+    work_dir: &Path,
     timeout: Duration,
     output_dir: &Path,
     on_output: OutputSink,
 ) -> std::io::Result<String> {
     let result = exec::run(
-        exec::shell_command(script, None)?,
+        exec::shell_command(script, work_dir, None)?,
         RunOptions {
             stdin: None,
             timeout: Some(timeout),
@@ -63,7 +64,8 @@ mod tests {
 
     fn run_in(name: &str, script: &str, timeout: Duration) -> String {
         let directory = crate::test_support::unique_temp_dir(name);
-        let text = run(script, timeout, &directory, ignore_output()).expect("the shell starts");
+        let text = run(script, Path::new("."), timeout, &directory, ignore_output())
+            .expect("the shell starts");
         let _ = std::fs::remove_dir_all(directory);
         text
     }
@@ -92,7 +94,13 @@ mod tests {
         });
         let directory = crate::test_support::unique_temp_dir("user-command-interrupt");
         let text = crate::cancellation::scope(&token, || {
-            run("echo started; sleep 30", TIMEOUT, &directory, on_output)
+            run(
+                "echo started; sleep 30",
+                Path::new("."),
+                TIMEOUT,
+                &directory,
+                on_output,
+            )
         })
         .expect("the shell starts");
         let _ = std::fs::remove_dir_all(directory);
@@ -114,6 +122,7 @@ mod tests {
         let directory = crate::test_support::unique_temp_dir("user-command-long");
         let text = run(
             "echo FIRST; head -c 40000 /dev/zero | tr '\\0' x; echo; echo LAST",
+            Path::new("."),
             TIMEOUT,
             &directory,
             ignore_output(),

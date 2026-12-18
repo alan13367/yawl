@@ -131,7 +131,7 @@ pub(in crate::tui) fn handle_init_event(state: &mut ViewState, event: Event) {
                 move |state| match init_and_push(&dir, remote.trim()) {
                     Ok(message) => {
                         state.git_init = None;
-                        operations::open_dashboard(state);
+                        operations::open_dashboard(state, &dir);
                         state.notice(message);
                     }
                     Err(error) => {

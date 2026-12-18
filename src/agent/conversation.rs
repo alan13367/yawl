@@ -73,11 +73,15 @@ struct Services {
 
 impl Services {
     /// Fresh workers and undo snapshots for the session `session_id`.
-    fn persistent(config: &Config, session_id: &str, work_tree: std::path::PathBuf) -> Self {
+    fn persistent(config: &Config, session_id: &str) -> Self {
         Self {
             subagents: SubagentManager::new(session_id.to_string(), config.max_subagents),
             background: BackgroundProcessManager::default(),
-            checkpoints: Some(Checkpoints::open(&config.home_dir, session_id, work_tree)),
+            checkpoints: Some(Checkpoints::open(
+                &config.home_dir,
+                session_id,
+                config.work_dir.clone(),
+            )),
         }
     }
 
@@ -156,13 +160,8 @@ pub(crate) struct Conversation {
 }
 
 impl Conversation {
-    pub(super) fn persistent(
-        config: Config,
-        model: String,
-        session: Session,
-        work_tree: std::path::PathBuf,
-    ) -> Self {
-        let services = Services::persistent(&config, &session.id, work_tree);
+    pub(super) fn persistent(config: Config, model: String, session: Session) -> Self {
+        let services = Services::persistent(&config, &session.id);
         let mut conversation = Self::new(config, model, session, services, None);
         if let Some(effort) = conversation.session.recorded_reasoning() {
             conversation.config.reasoning_effort = effort;
@@ -467,15 +466,14 @@ impl Conversation {
     /// Starts a fresh session (used by `/new` and `/clear`).
     pub fn reset(&mut self) -> Result<(), Error> {
         self.leave_session();
-        let cwd = crate::config::working_dir();
-        let dirs = self.config.session_dirs(&cwd);
+        let dirs = self.config.session_dirs(&self.config.work_dir);
         let old_id = self.session_id().to_string();
         let abandon_empty = !crate::session::has_message(&dirs.project, &old_id);
-        let mut session = Session::create(&dirs.project, &cwd, &self.model)?;
+        let mut session = Session::create(&dirs.project, &self.config.work_dir, &self.model)?;
         if self.config.reasoning_effort != self.configured_reasoning_effort {
             session.append_reasoning_effort(self.config.reasoning_effort.clone())?;
         }
-        self.switch_session(session, cwd);
+        self.switch_session(session);
         self.context_tokens = 0;
         self.context_usage = None;
         self.latest_turn_result.clear();
@@ -491,16 +489,15 @@ impl Conversation {
 
     /// Stops the current session's subagents and background processes, then
     /// makes `session` current.
-    fn switch_session(&mut self, session: Session, work_tree: std::path::PathBuf) {
+    fn switch_session(&mut self, session: Session) {
         self.services.shutdown();
-        self.services = Services::persistent(&self.config, &session.id, work_tree);
+        self.services = Services::persistent(&self.config, &session.id);
         self.session = session;
     }
 
     /// Deletes a saved session. If it is the active session, starts a fresh one.
     pub fn delete_session(&mut self, id: &str) -> Result<(), Error> {
-        let cwd = crate::config::working_dir();
-        let dirs = self.config.session_dirs(&cwd);
+        let dirs = self.config.session_dirs(&self.config.work_dir);
         if self.session_id() == id {
             let deleted_id = id.to_string();
             self.reset()?;
@@ -516,8 +513,7 @@ impl Conversation {
 
     /// Removes the current session log when it never received a turn.
     pub fn discard_if_empty(&mut self) -> Result<bool, Error> {
-        let cwd = crate::config::working_dir();
-        let dirs = self.config.session_dirs(&cwd);
+        let dirs = self.config.session_dirs(&self.config.work_dir);
         let id = self.session_id().to_string();
         if !self.messages().is_empty() || crate::session::has_message(&dirs.project, &id) {
             return Ok(false);
@@ -529,13 +525,13 @@ impl Conversation {
 
     /// Replaces the conversation with a saved session (used by `/resume`).
     pub fn load_session(&mut self, id: &str) -> Result<(), Error> {
-        let cwd = crate::config::working_dir();
-        let session = Session::open_searching(&self.config.session_dirs(&cwd).search, id)?;
+        let dirs = self.config.session_dirs(&self.config.work_dir);
+        let session = Session::open_searching(&dirs.search, id)?;
         self.leave_session();
         // Continue with the model the session last used, unless its provider is
         // gone from the config.
         let model = session.resumed_model(&self.config, &self.model);
-        self.switch_session(session, cwd);
+        self.switch_session(session);
         self.model = model;
         self.config.reasoning_effort = match self.session.recorded_reasoning() {
             Some(effort) => effort,

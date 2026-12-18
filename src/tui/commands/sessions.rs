@@ -7,8 +7,7 @@ use super::super::picker::{Picker, PickerAction, PickerItem};
 use super::super::state::ViewState;
 
 pub(in crate::tui) fn open_resume_picker(agent: &Agent, state: &mut ViewState) {
-    let cwd = crate::config::working_dir();
-    let dirs = agent.config().session_dirs(&cwd);
+    let dirs = agent.config().session_dirs(&agent.config().work_dir);
     let sessions = match crate::session::list(&dirs.project) {
         Ok(sessions) => sessions,
         Err(error) => {
@@ -69,8 +68,7 @@ pub(in crate::tui) fn resume(agent: &mut Agent, selector: &str, state: &mut View
         return;
     }
 
-    let cwd = crate::config::working_dir();
-    let dirs = agent.config().session_dirs(&cwd);
+    let dirs = agent.config().session_dirs(&agent.config().work_dir);
     let sessions = match crate::session::list(&dirs.project) {
         Ok(sessions) => sessions,
         Err(error) => {
@@ -108,12 +106,12 @@ pub(in crate::tui) fn resume(agent: &mut Agent, selector: &str, state: &mut View
 pub(in crate::tui) fn new_session(agent: &mut Agent, state: &mut ViewState) {
     match agent.reset() {
         Ok(()) => {
-            let queued_inputs = std::mem::take(&mut state.queued_inputs);
-            let pending_steers = std::mem::take(&mut state.pending_steers);
+            let queued_inputs = std::mem::take(&mut state.chat.queued_inputs);
+            let pending_steers = std::mem::take(&mut state.chat.pending_steers);
             let pending_actions = std::mem::take(&mut state.pending_actions);
             *state = ViewState::from_agent(agent);
-            state.queued_inputs = queued_inputs;
-            state.pending_steers = pending_steers;
+            state.chat.queued_inputs = queued_inputs;
+            state.chat.pending_steers = pending_steers;
             state.pending_actions = pending_actions;
         }
         Err(error) => state.notice(format!("Could not start a session: {error}")),
@@ -124,10 +122,10 @@ pub(in crate::tui) fn load_session(agent: &mut Agent, id: &str, state: &mut View
     let previous_model = agent.model().to_string();
     match agent.load_session(id) {
         Ok(()) => {
-            let queued_inputs = std::mem::take(&mut state.queued_inputs);
+            let queued_inputs = std::mem::take(&mut state.chat.queued_inputs);
             let pending_actions = std::mem::take(&mut state.pending_actions);
             *state = ViewState::from_agent(agent);
-            state.queued_inputs = queued_inputs;
+            state.chat.queued_inputs = queued_inputs;
             state.pending_actions = pending_actions;
             let model = agent.model().to_string();
             state.notice(if model == previous_model {
@@ -153,14 +151,13 @@ pub(in crate::tui) fn delete_session(agent: &mut Agent, id: &str, state: &mut Vi
     match agent.delete_session(id) {
         Ok(()) => {
             if deleting_current {
-                let queued_inputs = std::mem::take(&mut state.queued_inputs);
+                let queued_inputs = std::mem::take(&mut state.chat.queued_inputs);
                 let pending_actions = std::mem::take(&mut state.pending_actions);
                 *state = ViewState::from_agent(agent);
-                state.queued_inputs = queued_inputs;
+                state.chat.queued_inputs = queued_inputs;
                 state.pending_actions = pending_actions;
             }
-            let cwd = crate::config::working_dir();
-            let dirs = agent.config().session_dirs(&cwd);
+            let dirs = agent.config().session_dirs(&agent.config().work_dir);
             match crate::session::list(&dirs.project) {
                 Ok(sessions) if sessions.is_empty() => {
                     state.picker = None;

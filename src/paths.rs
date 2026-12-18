@@ -29,6 +29,12 @@ pub(crate) fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
     Ok(canonical)
 }
 
+/// `path` without `base` when it lies inside it, for messages that name project
+/// files. Any other path is returned as it is.
+pub(crate) fn relative_to<'a>(path: &'a Path, base: &Path) -> &'a Path {
+    path.strip_prefix(base).unwrap_or(path)
+}
+
 /// Renames `from` over `to`, replacing an existing file.
 ///
 /// Windows refuses the replacement while another program holds `to` open

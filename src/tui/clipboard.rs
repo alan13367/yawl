@@ -13,25 +13,14 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Instant;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::chat::StagedImage;
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(2);
 /// Starting PowerShell and loading Windows Forms takes noticeably longer
 /// than the macOS and Linux helpers.
 #[cfg(any(windows, test))]
 const POWERSHELL_TIMEOUT: Duration = Duration::from_secs(8);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct StagedImage {
-    pub(super) id: usize,
-    pub(super) path: PathBuf,
-    pub(super) media_type: String,
-}
-
-impl StagedImage {
-    pub(super) fn marker(&self) -> String {
-        format!("[Image #{}]", self.id)
-    }
-}
 
 #[derive(Default)]
 pub(super) struct ClipboardStore {

@@ -1,55 +1,69 @@
-//! Edit-diff calculation for file-edit tool calls.
-//!
-//! Generic tool-card rendering stays in the tool-view facade; this child
-//! owns the line-diff algorithm with context elision. Diff rows wrap with a
-//! blank gutter instead of truncating, so a change near the end of a long
-//! line stays visible in a collapsed card, which caps each row's wrapping.
+//! Line diffs of edited files, with distant unchanged lines left out.
 
-use super::{Tone, ToolLine};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DiffKind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffKind {
     Equal,
     Added,
     Removed,
+    /// Stands for unchanged lines that are not shown.
+    Omitted,
 }
 
-struct DiffLine<'a> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DiffLine {
+    pub(crate) kind: DiffKind,
+    pub(crate) text: String,
+}
+
+impl DiffLine {
+    /// Columns the `+`, `-`, or blank marker takes before the text.
+    pub(crate) const MARKER_WIDTH: usize = 2;
+
+    /// The line after its marker, as diffs are shown and copied.
+    pub(crate) fn marked(&self) -> String {
+        match self.kind {
+            DiffKind::Equal => format!("  {}", self.text),
+            DiffKind::Added => format!("+ {}", self.text),
+            DiffKind::Removed => format!("- {}", self.text),
+            DiffKind::Omitted => "  … unchanged lines …".into(),
+        }
+    }
+}
+
+struct Change<'a> {
     text: &'a str,
     kind: DiffKind,
 }
 
-pub(in crate::tui) fn edit_diff(old: &str, new: &str) -> Vec<ToolLine> {
+pub(crate) fn edit_diff(old: &str, new: &str) -> Vec<DiffLine> {
     const CONTEXT: usize = 2;
     let old_lines = old.lines().collect::<Vec<_>>();
     let new_lines = new.lines().collect::<Vec<_>>();
     let diff = line_diff(&old_lines, &new_lines);
-    let mut rendered = Vec::new();
+    let mut shown = Vec::new();
     let mut omitted = false;
     for (index, line) in diff.iter().enumerate() {
         let nearby_change = line.kind != DiffKind::Equal
             || diff[index.saturating_sub(CONTEXT)..(index + CONTEXT + 1).min(diff.len())]
                 .iter()
                 .any(|candidate| candidate.kind != DiffKind::Equal);
-        if !nearby_change {
-            if !omitted {
-                rendered.push(ToolLine::new("  … unchanged lines …", Tone::Muted));
-                omitted = true;
-            }
-            continue;
+        if nearby_change {
+            shown.push(DiffLine {
+                kind: line.kind,
+                text: line.text.to_string(),
+            });
+        } else if !omitted {
+            shown.push(DiffLine {
+                kind: DiffKind::Omitted,
+                text: String::new(),
+            });
         }
-        omitted = false;
-        let (prefix, tone) = match line.kind {
-            DiffKind::Equal => ("  ", Tone::Output),
-            DiffKind::Added => ("+ ", Tone::Added),
-            DiffKind::Removed => ("- ", Tone::Removed),
-        };
-        rendered.push(ToolLine::new(format!("{prefix}{}", line.text), tone).hanging(prefix.len()));
+        omitted = !nearby_change;
     }
-    rendered
+    shown
 }
 
-fn line_diff<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<DiffLine<'a>> {
+fn line_diff<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<Change<'a>> {
     const MAX_CELLS: usize = 250_000;
     if old.len().saturating_mul(new.len()) > MAX_CELLS {
         return coarse_line_diff(old, new);
@@ -71,7 +85,7 @@ fn line_diff<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<DiffLine<'a>> {
     let (mut old_index, mut new_index) = (0, 0);
     while old_index < old.len() || new_index < new.len() {
         if old_index < old.len() && new_index < new.len() && old[old_index] == new[new_index] {
-            diff.push(DiffLine {
+            diff.push(Change {
                 text: old[old_index],
                 kind: DiffKind::Equal,
             });
@@ -82,13 +96,13 @@ fn line_diff<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<DiffLine<'a>> {
                 || lcs[(old_index + 1) * columns + new_index]
                     >= lcs[old_index * columns + new_index + 1])
         {
-            diff.push(DiffLine {
+            diff.push(Change {
                 text: old[old_index],
                 kind: DiffKind::Removed,
             });
             old_index += 1;
         } else {
-            diff.push(DiffLine {
+            diff.push(Change {
                 text: new[new_index],
                 kind: DiffKind::Added,
             });
@@ -98,7 +112,7 @@ fn line_diff<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<DiffLine<'a>> {
     diff
 }
 
-fn coarse_line_diff<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<DiffLine<'a>> {
+fn coarse_line_diff<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<Change<'a>> {
     let prefix = old
         .iter()
         .zip(new)
@@ -112,19 +126,19 @@ fn coarse_line_diff<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<DiffLine<'a>> {
         .count();
     old[..prefix]
         .iter()
-        .map(|text| DiffLine {
+        .map(|text| Change {
             text,
             kind: DiffKind::Equal,
         })
-        .chain(old[prefix..old.len() - suffix].iter().map(|text| DiffLine {
+        .chain(old[prefix..old.len() - suffix].iter().map(|text| Change {
             text,
             kind: DiffKind::Removed,
         }))
-        .chain(new[prefix..new.len() - suffix].iter().map(|text| DiffLine {
+        .chain(new[prefix..new.len() - suffix].iter().map(|text| Change {
             text,
             kind: DiffKind::Added,
         }))
-        .chain(old[old.len() - suffix..].iter().map(|text| DiffLine {
+        .chain(old[old.len() - suffix..].iter().map(|text| Change {
             text,
             kind: DiffKind::Equal,
         }))
@@ -140,7 +154,7 @@ mod tests {
         let rendered = edit_diff("before\nold\nafter", "before\nnew\nafter");
         let plain = rendered
             .iter()
-            .map(|line| line.text.as_str())
+            .map(DiffLine::marked)
             .collect::<Vec<_>>()
             .join("\n");
 
@@ -157,6 +171,6 @@ mod tests {
         new[10] = "changed".into();
         let rendered = edit_diff(&old.join("\n"), &new.join("\n"));
 
-        assert!(rendered.iter().any(|line| line.text.contains("unchanged")));
+        assert!(rendered.iter().any(|line| line.kind == DiffKind::Omitted));
     }
 }

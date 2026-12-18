@@ -1,16 +1,17 @@
 //! Compact, tool-aware transcript rendering.
 //!
 //! This facade owns the card types and entry points TUI callers use. The
-//! private children own per-tool call content (`calls`), card painting and
-//! wrapping (`card`), and the edit-diff algorithm (`diff`).
+//! private children own per-tool call content (`calls`) and card painting and
+//! wrapping (`card`).
 
 mod calls;
 mod card;
-mod diff;
 
 use std::time::Duration;
 
 use serde_json::Value;
+
+use crate::chat::{DiffKind, DiffLine};
 
 use super::theme;
 pub(super) use calls::home_relative;
@@ -20,7 +21,6 @@ use calls::{
     should_show_output,
 };
 use card::{card_content_width, paint_card, preview_lines, text_lines};
-pub(super) use diff::edit_diff;
 
 const OUTPUT_PREVIEW_LINES: usize = 10;
 const CALL_PREVIEW_LINES: usize = 6;
@@ -53,6 +53,18 @@ pub(super) struct SubagentLabel {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) active: bool,
+}
+
+impl From<&DiffLine> for ToolLine {
+    fn from(line: &DiffLine) -> Self {
+        let tone = match line.kind {
+            DiffKind::Equal => Tone::Output,
+            DiffKind::Added => Tone::Added,
+            DiffKind::Removed => Tone::Removed,
+            DiffKind::Omitted => return Self::new(line.marked(), Tone::Muted),
+        };
+        Self::new(line.marked(), tone).hanging(DiffLine::MARKER_WIDTH)
+    }
 }
 
 impl ToolLine {
@@ -270,19 +282,19 @@ pub(super) fn format_elapsed(elapsed: Duration) -> String {
 /// precomputed diff lines with preview truncation.
 pub(super) fn render_diff_card(
     path: &str,
-    lines: &[ToolLine],
+    lines: &[DiffLine],
     width: usize,
     expanded: bool,
 ) -> Vec<String> {
     let width = width.max(8);
-    let count = |tone| lines.iter().filter(|line| line.tone == tone).count();
-    let (added, removed) = (count(Tone::Added), count(Tone::Removed));
+    let count = |kind| lines.iter().filter(|line| line.kind == kind).count();
+    let (added, removed) = (count(DiffKind::Added), count(DiffKind::Removed));
     let mut content = vec![ToolLine::new(
         format!("{path}  +{added} −{removed}"),
         Tone::Header,
     )];
     content.extend(preview_lines(
-        lines.to_vec(),
+        lines.iter().map(ToolLine::from).collect(),
         DIFF_PREVIEW_LINES,
         expanded,
         false,
@@ -1125,7 +1137,7 @@ mod tests {
     #[test]
     fn a_changed_minified_line_stays_short_until_the_card_expands() {
         let minified = "x".repeat(100_000);
-        let lines = edit_diff("short", &minified);
+        let lines = crate::chat::edit_diff("short", &minified);
 
         let compact = render_diff_card("dist/app.js", &lines, 80, false);
         assert!(compact.len() < 16, "{} rows", compact.len());
@@ -1139,7 +1151,7 @@ mod tests {
     fn diff_cards_truncate_when_compact_and_expand_fully() {
         let old = "a\n".repeat(20);
         let new = "b\n".repeat(20);
-        let lines = edit_diff(old.trim_end(), new.trim_end());
+        let lines = crate::chat::edit_diff(old.trim_end(), new.trim_end());
         assert!(lines.len() > DIFF_PREVIEW_LINES);
 
         let compact = render_diff_card("src/note.txt", &lines, 40, false);

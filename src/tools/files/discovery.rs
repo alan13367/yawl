@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::fs;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -47,8 +47,8 @@ pub(in crate::tools) fn entries() -> Vec<ToolEntry> {
         .collect()
 }
 
-pub(in crate::tools) fn discover(args: &Value, search: bool) -> ToolOutcome {
-    match inspect(args, search) {
+pub(in crate::tools) fn discover(args: &Value, work_dir: &Path, search: bool) -> ToolOutcome {
+    match inspect(args, work_dir, search) {
         Ok(value) => ToolOutcome::ok(format_discovery(&value, search)),
         Err(error) => ToolOutcome::error(error),
     }
@@ -143,7 +143,9 @@ fn optional_text<'a>(args: &'a Value, key: &str, default: &'a str) -> Result<&'a
     }
 }
 
-fn inspect(args: &Value, search: bool) -> Result<Value, String> {
+/// Walks from the `path` argument. Results spell paths the way the caller did,
+/// so a relative search answers with relative paths.
+fn inspect(args: &Value, work_dir: &Path, search: bool) -> Result<Value, String> {
     let root = optional_text(args, "path", ".")?;
     reject_device(root)?;
     let root = PathBuf::from(root);
@@ -164,8 +166,8 @@ fn inspect(args: &Value, search: bool) -> Result<Value, String> {
     } else {
         None
     };
-    let metadata =
-        fs::symlink_metadata(&root).map_err(|error| format!("{}: {error}", root.display()))?;
+    let metadata = fs::symlink_metadata(work_dir.join(&root))
+        .map_err(|error| format!("{}: {error}", root.display()))?;
     if !metadata.is_dir() && !metadata.is_file() {
         return Err(
             "path must be a regular file or directory, not a symlink or special file".into(),
@@ -185,7 +187,8 @@ fn inspect(args: &Value, search: bool) -> Result<Value, String> {
             break;
         }
         visited += 1;
-        let metadata = match fs::symlink_metadata(&path) {
+        let location = work_dir.join(&path);
+        let metadata = match fs::symlink_metadata(&location) {
             Ok(metadata) => metadata,
             Err(_) => {
                 skipped += 1;
@@ -197,7 +200,7 @@ fn inspect(args: &Value, search: bool) -> Result<Value, String> {
                 truncated = true;
                 continue;
             }
-            let children = match fs::read_dir(&path) {
+            let children = match fs::read_dir(&location) {
                 Ok(children) => children,
                 Err(_) => {
                     skipped += 1;
@@ -227,7 +230,7 @@ fn inspect(args: &Value, search: bool) -> Result<Value, String> {
                 {
                     continue;
                 }
-                paths.push(child.path());
+                paths.push(path.join(child.file_name()));
             }
             paths.sort();
             pending.extend(paths.into_iter().rev().map(|path| (path, depth + 1)));
@@ -255,7 +258,7 @@ fn inspect(args: &Value, search: bool) -> Result<Value, String> {
                 break;
             }
             let read_limit = MAX_FILE_BYTES.min(MAX_SCAN_BYTES - scanned);
-            let mut file = match regular_file(&path) {
+            let mut file = match regular_file(&location) {
                 Ok(file) => file,
                 Err(_) => {
                     skipped += 1;
@@ -346,6 +349,15 @@ fn prefix(text: &str, max_bytes: usize) -> &str {
 mod tests {
     use super::super::test_support::TestDir;
     use super::*;
+
+    // The fixtures use absolute paths, so the working directory is unused.
+    fn discover(args: &Value, search: bool) -> ToolOutcome {
+        super::discover(args, Path::new(""), search)
+    }
+
+    fn inspect(args: &Value, search: bool) -> Result<Value, String> {
+        super::inspect(args, Path::new(""), search)
+    }
 
     #[test]
     fn default_discovery_excludes_hidden_dependency_trees() {

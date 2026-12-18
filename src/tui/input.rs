@@ -6,103 +6,13 @@ use std::cell::Cell;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use super::clipboard::{ClipboardStore, StagedImage};
+use crate::chat::{AttachedImage, StagedImage, Submission};
+
+use super::clipboard::ClipboardStore;
 use super::events::Key;
 
 const LONG_PASTE_CHARS: usize = 400;
 const LONG_PASTE_LINES: usize = 8;
-
-/// An image's location in editor characters, not an occurrence of its label.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct AttachedImage {
-    start: usize,
-    image: StagedImage,
-}
-
-impl AttachedImage {
-    fn end(&self) -> usize {
-        self.start + self.image.marker().chars().count()
-    }
-}
-
-/// One editor submission with any staged clipboard images.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Submission {
-    pub(super) text: String,
-    images: Vec<AttachedImage>,
-}
-
-impl Submission {
-    fn new(text: String, images: Vec<AttachedImage>) -> Self {
-        Self { text, images }
-    }
-
-    pub(super) fn has_images(&self) -> bool {
-        !self.referenced_images().is_empty()
-    }
-
-    pub(super) fn max_image_id(&self) -> usize {
-        self.referenced_images()
-            .iter()
-            .map(|image| image.id)
-            .max()
-            .unwrap_or(0)
-    }
-
-    pub(super) fn turn_input(&self, text: String) -> Result<crate::provider::TurnInput, String> {
-        let mut images = Vec::new();
-        for staged in self.referenced_images() {
-            let bytes = std::fs::read(&staged.path)
-                .map_err(|error| format!("cannot read {}: {error}", staged.path.display()))?;
-            if bytes.len() > crate::image::MAX_IMAGE_BYTES {
-                return Err(format!(
-                    "{} exceeds the {}-byte image limit",
-                    staged.path.display(),
-                    crate::image::MAX_IMAGE_BYTES
-                ));
-            }
-            let media_type = crate::image::media_type(&bytes).ok_or_else(|| {
-                format!("{} is no longer a supported image", staged.path.display())
-            })?;
-            if media_type != staged.media_type {
-                return Err(format!(
-                    "{} changed after it was pasted",
-                    staged.path.display()
-                ));
-            }
-            images.push(crate::image::encode(media_type, &bytes));
-        }
-        Ok(crate::provider::TurnInput { text, images })
-    }
-
-    fn referenced_images(&self) -> Vec<&StagedImage> {
-        let mut images = self
-            .images
-            .iter()
-            .filter(|attached| {
-                self.text
-                    .chars()
-                    .skip(attached.start)
-                    .take(attached.end() - attached.start)
-                    .eq(attached.image.marker().chars())
-            })
-            .collect::<Vec<_>>();
-        images.sort_by_key(|attached| attached.start);
-        images.into_iter().map(|attached| &attached.image).collect()
-    }
-}
-
-impl From<String> for Submission {
-    fn from(text: String) -> Self {
-        Self::new(text, Vec::new())
-    }
-}
-
-impl From<&str> for Submission {
-    fn from(text: &str) -> Self {
-        text.to_string().into()
-    }
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum EditAction {

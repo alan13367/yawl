@@ -10,10 +10,10 @@ use base64::Engine as _;
 use crate::config::UiColor;
 use crate::provider::ImageContent;
 
-use super::super::transcript::Entry;
 use super::super::{markdown, theme, tool_view};
 use super::reasoning::{render_reasoning, render_thinking_tag};
 use super::{ImageSupport, foreground_color};
+use crate::chat::Entry;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct EntryImage {

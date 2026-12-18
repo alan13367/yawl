@@ -489,7 +489,7 @@ mod tests {
 
     #[test]
     fn a_job_reports_and_kills_its_processes() -> io::Result<()> {
-        let mut command = shell_command("sleep 30", None)?;
+        let mut command = shell_command("sleep 30", Path::new("."), None)?;
         let (mut child, job) = spawn_in_job(&mut command, &[])?;
         assert!(job.active_processes()? >= 1);
         job.terminate()?;
@@ -502,6 +502,7 @@ mod tests {
     fn scripts_reach_bash_unmangled() -> io::Result<()> {
         let command = shell_command(
             r#"printf '%s\n' 'ls*' "two words" 'back\slash' "quo\"te""#,
+            Path::new("."),
             None,
         )?;
         let result = run_with_timeout(command, None, Duration::from_secs(10))?;
@@ -511,7 +512,7 @@ mod tests {
 
     #[test]
     fn timeout_kills_the_whole_tree() -> io::Result<()> {
-        let command = shell_command("sleep 100 & sleep 100", None)?;
+        let command = shell_command("sleep 100 & sleep 100", Path::new("."), None)?;
         let started = Instant::now();
         let result = run_with_timeout(command, None, Duration::from_millis(500))?;
         assert!(result.timed_out);
@@ -523,6 +524,7 @@ mod tests {
     fn commands_get_no_credential_prompts() -> io::Result<()> {
         let command = shell_command(
             r#"printf '%s %s' "$GIT_TERMINAL_PROMPT" "$GCM_INTERACTIVE""#,
+            Path::new("."),
             None,
         )?;
         let result = run_with_timeout(command, None, Duration::from_secs(10))?;

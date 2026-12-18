@@ -1,9 +1,9 @@
-//! Mutable UI state and owned agent-event updates.
+//! Mutable UI state around the live session.
 
-use crate::agent::{Agent, TurnEvent};
+use crate::agent::Agent;
 use crate::background::BackgroundProcessManager;
+use crate::chat::{Chat, Entry, Transcript};
 use crate::config::{Config, StatusBarConfig, UiColor};
-use crate::provider::UsageSummary;
 use crate::subagent::{SubagentManager, SubagentSnapshot};
 
 use super::completion::{Completion, command_completions};
@@ -12,7 +12,6 @@ use super::git::{GitInitFlow, GitView};
 use super::picker::{Picker, PickerAction};
 use super::processes::ProcessView;
 use super::subagents::SubagentView;
-use super::transcript::{Transcript, TranscriptEvent};
 
 pub(super) enum QuestionInput {
     Choices,
@@ -107,11 +106,11 @@ pub(super) struct ColorPreview {
 }
 
 pub(super) struct ViewState {
-    pub(super) transcript: Transcript,
+    /// The agent's working directory, for work that runs without the agent.
+    pub(super) work_dir: std::path::PathBuf,
+    /// The session itself, which the rest of this state displays.
+    pub(super) chat: Chat,
     pub(super) tools_expanded: bool,
-    pub(super) model: String,
-    pub(super) reasoning_effort: Option<String>,
-    pub(super) hide_reasoning: bool,
     pub(super) accent_color: UiColor,
     /// Effective selection highlight color: `selection_color` from the
     /// config when set, otherwise the accent color.
@@ -147,24 +146,7 @@ pub(super) struct ViewState {
     pub(super) tool_click_press: Option<MouseEvent>,
     pub(super) copy_toast_ticks: u8,
     pub(super) spinner_tick: usize,
-    /// Start of the in-flight turn, driving the status-bar turn timer.
-    pub(super) turn_started: Option<std::time::Instant>,
-    pub(super) context_tokens: u64,
-    pub(super) context_window: u64,
-    pub(super) usage: UsageSummary,
-    pub(super) activity: String,
     pub(super) scroll_offset: usize,
-    pub(super) queued_inputs: std::collections::VecDeque<super::input::Submission>,
-    pub(super) pending_steers: std::collections::VecDeque<super::input::Submission>,
-    pub(super) queue_paused: bool,
-    /// Set after a turn fails, so Enter on an empty prompt continues it.
-    pub(super) continue_offered: bool,
-    pub(super) active_goal: Option<String>,
-    pub(super) goal_running: bool,
-    pub(super) active_plan: Option<String>,
-    pub(super) plan_draft: bool,
-    /// Plan phase of the running turn, which labels the composer.
-    pub(super) plan_phase: Option<crate::agent::PlanPhase>,
     pub(super) pending_plan_implementation: bool,
     /// Set when the user agreed to download a browser.
     pub(super) pending_browser_download: bool,
@@ -207,11 +189,9 @@ impl ViewState {
     #[cfg(test)]
     pub(super) fn test_default() -> Self {
         Self {
-            transcript: Transcript::from_messages(&[]),
+            work_dir: crate::config::working_dir(),
+            chat: Chat::test_default(),
             tools_expanded: false,
-            model: "test".into(),
-            reasoning_effort: None,
-            hide_reasoning: false,
             accent_color: UiColor::WHITE,
             selection_color: UiColor::WHITE,
             status_bar: Default::default(),
@@ -230,21 +210,7 @@ impl ViewState {
             tool_click_press: None,
             copy_toast_ticks: 0,
             spinner_tick: 0,
-            turn_started: None,
-            context_tokens: 0,
-            context_window: 100,
-            usage: UsageSummary::default(),
-            activity: String::new(),
             scroll_offset: 0,
-            queued_inputs: std::collections::VecDeque::new(),
-            pending_steers: std::collections::VecDeque::new(),
-            queue_paused: false,
-            continue_offered: false,
-            active_goal: None,
-            goal_running: false,
-            active_plan: None,
-            plan_draft: false,
-            plan_phase: None,
             pending_plan_implementation: false,
             pending_browser_download: false,
             question: None,
@@ -275,15 +241,9 @@ impl ViewState {
     pub(super) fn from_agent(agent: &Agent) -> Self {
         let completions = command_completions(agent);
         let mut state = Self {
-            transcript: Transcript::from_messages(agent.messages()),
+            work_dir: agent.config().work_dir.clone(),
+            chat: Chat::from_agent(agent),
             tools_expanded: false,
-            model: agent.model().to_string(),
-            reasoning_effort: crate::model::effective_reasoning_effort(
-                agent.config(),
-                agent.model(),
-            )
-            .map(str::to_string),
-            hide_reasoning: agent.config().hide_reasoning,
             accent_color: agent.config().accent_color,
             selection_color: agent.config().effective_selection_color(),
             status_bar: agent.config().status_bar.clone(),
@@ -302,24 +262,7 @@ impl ViewState {
             tool_click_press: None,
             copy_toast_ticks: 0,
             spinner_tick: 0,
-            turn_started: None,
-            context_tokens: agent.context_tokens(),
-            context_window: agent.context_window(),
-            usage: agent.usage(),
-            activity: String::new(),
             scroll_offset: 0,
-            queued_inputs: std::collections::VecDeque::new(),
-            pending_steers: std::collections::VecDeque::new(),
-            queue_paused: false,
-            continue_offered: false,
-            active_goal: agent.active_goal().map(str::to_string),
-            goal_running: false,
-            active_plan: agent.active_plan().map(str::to_string),
-            plan_draft: matches!(
-                agent.plan_state(),
-                Some(crate::session::PlanState::Draft { .. })
-            ),
-            plan_phase: None,
             pending_plan_implementation: false,
             pending_browser_download: false,
             question: None,
@@ -349,28 +292,17 @@ impl ViewState {
         state
     }
 
-    /// Gathers the welcome details only while the transcript is empty, since
-    /// they cost session-list and instruction-file reads. Callers that can
-    /// empty the transcript without rebuilding the view (`/undo`) call this.
     /// Replaces the transcript with one rebuilt from `messages`.
     pub(super) fn rebuild_transcript(&mut self, messages: &[crate::provider::Message]) {
-        self.transcript = super::transcript::Transcript::from_messages(messages);
+        self.chat.transcript = Transcript::from_messages(messages);
         self.render_cache.invalidate();
     }
 
-    /// Mirrors the agent's goal and plan, which the composer and status bar
-    /// show.
-    pub(super) fn sync_modes(&mut self, agent: &Agent) {
-        self.active_goal = agent.active_goal().map(str::to_string);
-        self.active_plan = agent.active_plan().map(str::to_string);
-        self.plan_draft = matches!(
-            agent.plan_state(),
-            Some(crate::session::PlanState::Draft { .. })
-        );
-    }
-
+    /// Gathers the welcome details only while the transcript is empty, since
+    /// they cost session-list and instruction-file reads. Callers that can
+    /// empty the transcript without rebuilding the view (`/undo`) call this.
     pub(super) fn refresh_welcome(&mut self, agent: &Agent) {
-        if !self.transcript.is_empty() {
+        if !self.chat.transcript.is_empty() {
             return;
         }
         let skill_count = self
@@ -445,16 +377,6 @@ impl ViewState {
         }
     }
 
-    /// Starts the elapsed and quiet clocks for an agent job. Jobs that begin
-    /// without a typed message (resumed goals, `/continue`, subagent
-    /// results) would otherwise inherit the quiet time since the last turn.
-    pub(super) fn begin_turn(&mut self, activity: &str) {
-        self.activity = activity.into();
-        self.turn_started = Some(std::time::Instant::now());
-        self.plan_phase = None;
-        self.transcript.mark_progress();
-    }
-
     /// Stops previewing while keeping the colors currently on screen, which
     /// are the ones just written to the configuration.
     pub(super) fn commit_color_preview(&mut self) {
@@ -470,223 +392,8 @@ impl ViewState {
     }
 
     pub(super) fn notice(&mut self, text: impl Into<String>) {
-        self.transcript.notice(text.into());
+        self.chat.transcript.notice(text.into());
         self.scroll_offset = 0;
-    }
-
-    pub(super) fn apply(&mut self, update: Update) {
-        let follow_bottom = self.scroll_offset == 0;
-        match update {
-            Update::Transcript(event) => {
-                let hide_private_tool = match &event {
-                    TranscriptEvent::ToolStart { name, .. }
-                    | TranscriptEvent::ToolEnd { name, .. } => {
-                        crate::tools::is_private_tool_name(name)
-                    }
-                    _ => false,
-                };
-                if hide_private_tool {
-                    // Keep history valid without showing the internal tool.
-                } else {
-                    self.activity = match &event {
-                        TranscriptEvent::TextDelta(_) => "responding".into(),
-                        TranscriptEvent::ReasoningDelta { .. } if !self.hide_reasoning => {
-                            "reasoning".into()
-                        }
-                        TranscriptEvent::ReasoningDelta { .. } => "responding".into(),
-                        TranscriptEvent::ToolStart { name, .. } if name == "read_skill" => {
-                            "loading skill".into()
-                        }
-                        TranscriptEvent::ToolStart { .. } => "running tool".into(),
-                        TranscriptEvent::AssistantDone => String::new(),
-                        TranscriptEvent::AssistantReplace(_) => self.activity.clone(),
-                        TranscriptEvent::ToolEnd { .. } => "sending".into(),
-                        TranscriptEvent::RetryReset => self.activity.clone(),
-                    };
-                    self.transcript.apply(event);
-                }
-            }
-            Update::SteerAccepted { text } => {
-                let _ = self.pending_steers.pop_front();
-                self.transcript.push_steer(text);
-            }
-            Update::ShellOutput(text) => {
-                self.transcript.shell_output(&text);
-            }
-            Update::ToolPreparing { name } => {
-                // The provider freezes the thinking duration when it names
-                // the tool, so close the live segment here too; otherwise
-                // the spinner keeps ticking until ToolStart.
-                self.transcript.close_streaming_reasoning();
-                self.transcript.mark_progress();
-                if !crate::tools::is_private_tool_name(&name) {
-                    self.activity = match name.as_str() {
-                        "write_file" => "preparing write".into(),
-                        "edit_file" => "preparing edit".into(),
-                        "read_skill" => "loading skill".into(),
-                        _ => "preparing tool".into(),
-                    };
-                }
-            }
-            Update::Retrying {
-                attempt,
-                delay_ms,
-                error,
-            } => {
-                self.activity = format!(
-                    "attempt {attempt} failed, retrying in {:.1}s (Esc cancels): {}",
-                    delay_ms as f64 / 1000.0,
-                    crate::error::truncate(&error, 80)
-                );
-            }
-            Update::DownloadingBrowser(percent) => {
-                self.activity = format!("Downloading browser… {percent}%");
-            }
-            Update::Compacting => {
-                self.transcript.mark_progress();
-                self.activity = "compacting conversation".into();
-            }
-            Update::WaitingForSubagents { active } => {
-                let noun = if active == 1 { "subagent" } else { "subagents" };
-                self.activity = format!("waiting for {active} {noun}");
-            }
-            Update::Compacted { replaced } => {
-                self.activity.clear();
-                self.transcript
-                    .notice(format!("Compacted {replaced} older messages."));
-            }
-            Update::PlanHandoff { path, replaced } => {
-                self.activity.clear();
-                let messages = if replaced == 1 { "message" } else { "messages" };
-                self.transcript.notice(format!(
-                    "Implementing the plan. The planning conversation ({replaced} {messages}) left the model's context, which now starts from the saved plan; the session log keeps it.\n\nPlan: `{path}`"
-                ));
-            }
-            Update::PlanPhase(phase) => self.plan_phase = phase,
-            Update::Warning(text) => {
-                self.activity.clear();
-                self.transcript.notice(text);
-            }
-            Update::Usage {
-                context_tokens,
-                context_window,
-                session_usage,
-            } => {
-                self.context_tokens = context_tokens;
-                self.context_window = context_window;
-                self.usage = session_usage;
-            }
-        }
-        if follow_bottom {
-            self.scroll_offset = 0;
-        }
-    }
-}
-
-pub(super) enum Update {
-    Transcript(TranscriptEvent),
-    ToolPreparing {
-        name: String,
-    },
-    Retrying {
-        attempt: u32,
-        delay_ms: u64,
-        error: String,
-    },
-    Compacting,
-    /// Percentage of the browser download that is done.
-    DownloadingBrowser(u64),
-    /// Output streamed by a running `!` shell command.
-    ShellOutput(String),
-    Compacted {
-        replaced: usize,
-    },
-    PlanHandoff {
-        path: String,
-        replaced: usize,
-    },
-    PlanPhase(Option<crate::agent::PlanPhase>),
-    Warning(String),
-    WaitingForSubagents {
-        active: usize,
-    },
-    SteerAccepted {
-        text: String,
-    },
-    Usage {
-        context_tokens: u64,
-        context_window: u64,
-        session_usage: UsageSummary,
-    },
-}
-
-impl Update {
-    pub(super) fn from_event(event: TurnEvent<'_>) -> Self {
-        match event {
-            TurnEvent::TextDelta(text) => {
-                Self::Transcript(TranscriptEvent::TextDelta(text.to_string()))
-            }
-            TurnEvent::ReasoningDelta { kind, text } => {
-                Self::Transcript(TranscriptEvent::ReasoningDelta {
-                    kind,
-                    text: text.to_string(),
-                })
-            }
-            TurnEvent::RetryReset => Self::Transcript(TranscriptEvent::RetryReset),
-            TurnEvent::Retrying {
-                attempt,
-                delay_ms,
-                error,
-            } => Self::Retrying {
-                attempt,
-                delay_ms,
-                error,
-            },
-            TurnEvent::AssistantDone => Self::Transcript(TranscriptEvent::AssistantDone),
-            TurnEvent::AssistantReplace(text) => {
-                Self::Transcript(TranscriptEvent::AssistantReplace(text.to_string()))
-            }
-            TurnEvent::SteerAccepted { text } => Self::SteerAccepted {
-                text: text.to_string(),
-            },
-            TurnEvent::ToolPreparing { name } => Self::ToolPreparing {
-                name: name.to_string(),
-            },
-            TurnEvent::ToolStart { name, args } => Self::Transcript(TranscriptEvent::ToolStart {
-                name: name.to_string(),
-                args: args.to_string(),
-            }),
-            TurnEvent::ToolEnd {
-                name,
-                output,
-                images,
-                is_error,
-            } => Self::Transcript(TranscriptEvent::ToolEnd {
-                name: name.to_string(),
-                output: output.to_string(),
-                images: images.to_vec(),
-                is_error,
-            }),
-            TurnEvent::Compacting => Self::Compacting,
-            TurnEvent::Compacted { replaced } => Self::Compacted { replaced },
-            TurnEvent::PlanHandoff { path, replaced } => Self::PlanHandoff {
-                path: path.to_string(),
-                replaced,
-            },
-            TurnEvent::PlanPhase(phase) => Self::PlanPhase(phase),
-            TurnEvent::Warning(text) => Self::Warning(text),
-            TurnEvent::WaitingForSubagents { active } => Self::WaitingForSubagents { active },
-            TurnEvent::Usage {
-                context_tokens,
-                context_window,
-                request_usage: _,
-                session_usage,
-            } => Self::Usage {
-                context_tokens,
-                context_window,
-                session_usage,
-            },
-        }
     }
 }
 
@@ -705,9 +412,9 @@ pub(super) fn advance_ticks(state: &mut ViewState) -> bool {
         state.background_active_count = background_active_count;
         changed = true;
     }
-    let animate = super::render::loading_label(&state.activity).is_some()
-        || state.turn_started.is_some()
-        || (state.transcript.is_empty()
+    let animate = super::render::loading_label(&state.chat.activity).is_some()
+        || state.chat.turn_started.is_some()
+        || (state.chat.transcript.is_empty()
             && state.spinner_tick < super::render::WELCOME_ANIMATION_TICKS)
         || state.subagent_view.is_some()
         || state.process_view.is_some()
@@ -732,10 +439,10 @@ pub(super) fn advance_ticks(state: &mut ViewState) -> bool {
     super::subagents::refresh(state);
     super::processes::refresh(state);
     changed |= super::git::poll_tick(state);
-    if state.transcript.poll_search() {
+    if state.chat.transcript.poll_search() {
         changed = true;
-        if state.transcript.search_position().is_some()
-            && state.transcript.set_selected_expanded(true)
+        if state.chat.transcript.search_position().is_some()
+            && state.chat.transcript.set_selected_expanded(true)
         {
             state.render_cache.invalidate();
         }
@@ -878,11 +585,11 @@ fn scroll_bar_jump(state: &mut ViewState, geometry: ScrollGeometry, row: usize, 
 }
 pub(super) fn toggle_tool_expansion(state: &mut ViewState) {
     state.tools_expanded = !state.tools_expanded;
-    state.transcript.clear_expansion_overrides();
+    state.chat.transcript.clear_expansion_overrides();
     state.tool_click_press = None;
     state.render_cache.invalidate();
     state.scroll_offset = 0;
-    state.activity = if state.tools_expanded {
+    state.chat.activity = if state.tools_expanded {
         "tool output expanded".into()
     } else {
         "tool output compact".into()
@@ -892,20 +599,18 @@ pub(super) fn toggle_tool_expansion(state: &mut ViewState) {
 /// Toggles a single tool/diff/thinking entry, leaving every other entry
 /// untouched. Returns true when `index` names a card whose expansion changed.
 pub(super) fn toggle_tool_entry(state: &mut ViewState, index: usize) -> bool {
-    let Some(entry) = state.transcript.entry(index) else {
+    let Some(entry) = state.chat.transcript.entry(index) else {
         return false;
     };
     if !matches!(
         entry,
-        super::transcript::Entry::Tool { .. }
-            | super::transcript::Entry::Diff { .. }
-            | super::transcript::Entry::Reasoning { .. }
+        Entry::Tool { .. } | Entry::Diff { .. } | Entry::Reasoning { .. }
     ) {
         return false;
     }
     let default = super::render::entry_default_expanded(entry, state.tools_expanded);
-    if state.transcript.toggle_entry_expanded(index, default) {
-        state.transcript.select_entry(index);
+    if state.chat.transcript.toggle_entry_expanded(index, default) {
+        state.chat.transcript.select_entry(index);
         state.tool_click_press = None;
         state.render_cache.invalidate();
         true
@@ -934,8 +639,8 @@ pub(super) fn handle_tool_click(
         return false;
     };
     if matches!(
-        state.transcript.entry(owner.entry),
-        Some(super::transcript::Entry::Reasoning { .. })
+        state.chat.transcript.entry(owner.entry),
+        Some(Entry::Reasoning { .. })
     ) && !owner.first
     {
         return false;

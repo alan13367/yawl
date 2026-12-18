@@ -25,12 +25,10 @@ pub(super) struct FileIndex {
 }
 
 impl FileIndex {
-    /// Ranked relative paths matching `query`, building the index on first
-    /// use. An empty query lists the front of the index.
-    pub(super) fn matches(&mut self, query: &str) -> &[String] {
-        let entries = self
-            .entries
-            .get_or_insert_with(|| scan(&crate::config::working_dir()));
+    /// Ranked paths relative to `root` matching `query`, building the index on
+    /// first use. An empty query lists the front of the index.
+    pub(super) fn matches(&mut self, root: &Path, query: &str) -> &[String] {
+        let entries = self.entries.get_or_insert_with(|| scan(root));
         if self.cached_query.as_deref() != Some(query) {
             self.cached_matches = rank_matches(entries, query);
             self.cached_query = Some(query.to_string());
@@ -195,10 +193,13 @@ mod tests {
         let paths = entries(&["src/Config.rs", "README.md", "config/notes.md"]);
         let mut index = FileIndex::with_entries(paths.clone());
         for query in ["", "config", "config", "CONFIG", "zzzz", "zzzz", "rdme", ""] {
-            assert_eq!(index.matches(query), rank_matches(&paths, query));
+            assert_eq!(
+                index.matches(Path::new("."), query),
+                rank_matches(&paths, query)
+            );
         }
-        let storage = index.matches("").as_ptr();
-        assert_eq!(index.matches("").as_ptr(), storage);
+        let storage = index.matches(Path::new("."), "").as_ptr();
+        assert_eq!(index.matches(Path::new("."), "").as_ptr(), storage);
     }
 
     #[test]

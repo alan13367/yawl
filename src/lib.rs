@@ -8,6 +8,7 @@ mod agent;
 mod app;
 mod background;
 mod cancellation;
+mod chat;
 mod checkpoint;
 mod cli;
 mod compaction;

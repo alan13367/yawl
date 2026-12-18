@@ -4,6 +4,7 @@
 //! meaning is certain; anything else is an error, because a step that was
 //! ignored or misread would be reported to the model as done.
 
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -103,11 +104,11 @@ pub(super) struct Call {
 }
 
 impl Call {
-    pub(super) fn parse(args: &Value) -> Result<Self, String> {
+    pub(super) fn parse(args: &Value, work_dir: &Path) -> Result<Self, String> {
         let open = match args.get("open") {
             None | Some(Value::Null) => None,
             Some(Value::String(open)) if open.is_empty() => None,
-            Some(Value::String(open)) => Some(target(open)?),
+            Some(Value::String(open)) => Some(site::target(open, work_dir)?),
             Some(_) => return Err("'open' must be a string".into()),
         };
         // An action next to `steps` must not be dropped while the call succeeds:
@@ -129,12 +130,6 @@ impl Call {
             size: parse_size(args)?,
         })
     }
-}
-
-pub(super) fn target(open: &str) -> Result<(String, Option<site::Site>), String> {
-    let cwd = std::env::current_dir()
-        .map_err(|error| format!("could not read the working directory: {error}"))?;
-    site::target(open, &cwd)
 }
 
 fn parse_steps(steps: Option<&Value>) -> Result<Vec<Step>, String> {
@@ -754,7 +749,7 @@ mod tests {
 
     #[test]
     fn an_action_outside_steps_is_never_dropped() {
-        let steps = |args| Call::parse(&args).map(|call| call.steps);
+        let steps = |args| Call::parse(&args, Path::new(".")).map(|call| call.steps);
         assert_eq!(
             steps(json!({"eval": "1", "steps": [], "width": 500, "hover": ""})),
             Ok(vec![Step::Eval("1".into())])

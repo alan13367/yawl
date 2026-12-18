@@ -142,7 +142,7 @@ pub(super) fn run(
             "type": "start",
             "session_id": session_id(agent, &options),
             "model": agent.model(),
-            "cwd": crate::config::working_dir(),
+            "cwd": agent.config().work_dir,
             "version": env!("CARGO_PKG_VERSION"),
         }));
     }

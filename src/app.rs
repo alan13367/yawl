@@ -249,7 +249,7 @@ fn run(args: Vec<String>) -> Result<i32, Box<dyn std::error::Error>> {
     }
 
     let Some(prompt) = prompt else {
-        crate::tui::run(&mut agent)?;
+        let mut agent = crate::tui::run(agent)?;
         if agent.discard_if_empty()? {
             return Ok(0);
         }
@@ -330,9 +330,8 @@ fn ephemeral_id() -> String {
 }
 
 fn open_session(config: &Config, cli: &Cli, model: &str) -> Result<Session, Error> {
-    let cwd = crate::config::working_dir();
-    let dirs = config.session_dirs(&cwd);
-    select_session(cli, &cwd, &dirs, model)
+    let dirs = config.session_dirs(&config.work_dir);
+    select_session(cli, &config.work_dir, &dirs, model)
 }
 
 fn select_session(

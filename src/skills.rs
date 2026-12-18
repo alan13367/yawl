@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::config::{Config, working_dir};
+use crate::config::Config;
 
 #[derive(Debug, Clone)]
 pub struct Skill {
@@ -52,13 +52,13 @@ type FileStamp = (PathBuf, Option<SystemTime>, u64);
 /// Scans every active skill source. Global roots are always active. Project
 /// roots are added only after the invocation trusts the project.
 pub fn discover(config: &Config) -> Catalog {
-    discover_from(config, &working_dir())
+    discover_from(config, &config.work_dir)
 }
 
 /// Like [`discover`], sharing `cache`'s catalog while the source files are
 /// unchanged.
 pub fn discover_cached(config: &Config, cache: &mut DiscoveryCache) -> std::sync::Arc<Catalog> {
-    let sources = Sources::collect(config, &working_dir());
+    let sources = Sources::collect(config, &config.work_dir);
     let fingerprint = sources.fingerprint();
     if cache.fingerprint.as_ref() == Some(&fingerprint)
         && let Some(catalog) = &cache.catalog
@@ -94,14 +94,15 @@ impl Sources {
         };
 
         let (global_roots, project_roots) = config.skill_dir_sources();
+        // A configured directory may be relative to the project.
         for root in global_roots {
-            sources.add_root(root);
+            sources.add_root(&cwd.join(root));
         }
 
         if config.project_skills_trusted {
             if let Some(roots) = project_roots {
                 for root in roots {
-                    sources.add_root(root);
+                    sources.add_root(&cwd.join(root));
                 }
             }
 
@@ -186,11 +187,9 @@ pub fn has_project_sources(config: &Config) -> bool {
     if config.has_project_skill_override() {
         return true;
     }
-    let cwd = working_dir();
+    let cwd = &config.work_dir;
     cwd.join(".yawl/skills").is_dir()
-        || agent_skill_roots(&cwd)
-            .into_iter()
-            .any(|root| root.is_dir())
+        || agent_skill_roots(cwd).into_iter().any(|root| root.is_dir())
 }
 
 pub fn expand(skill: &Skill, arguments: &str) -> String {

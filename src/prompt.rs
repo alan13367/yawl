@@ -43,27 +43,7 @@ struct PromptOptions<'a> {
 }
 
 pub(crate) fn build_system_prompt(
-    global_dir: &Path,
-    subagents: bool,
-    print_mode: bool,
-    web_browsing: bool,
-    skills: &[Skill],
-    state: MainPromptState<'_>,
-) -> String {
-    let cwd = std::env::current_dir().ok();
-    build_main_system_prompt_from(
-        cwd.as_deref(),
-        global_dir,
-        subagents,
-        print_mode,
-        web_browsing,
-        skills,
-        state,
-    )
-}
-
-fn build_main_system_prompt_from(
-    cwd: Option<&Path>,
+    cwd: &Path,
     global_dir: &Path,
     subagents: bool,
     print_mode: bool,
@@ -119,13 +99,13 @@ fn append_preset(prompt: &mut String, role: Option<&str>, restriction: Option<&s
 /// `restriction` states a preset child's allowed tools inside its role
 /// block, so it knows its limits before it tries anything else.
 pub(crate) fn build_subagent_system_prompt(
+    cwd: &Path,
     global_dir: &Path,
     role_fragment: Option<&str>,
     restriction: Option<&str>,
     web_browsing: bool,
     skills: &[Skill],
 ) -> String {
-    let cwd = std::env::current_dir().ok();
     let fragment = [role_fragment, restriction]
         .into_iter()
         .flatten()
@@ -134,7 +114,7 @@ pub(crate) fn build_subagent_system_prompt(
         .collect::<Vec<_>>()
         .join("\n");
     build_system_prompt_from(
-        cwd.as_deref(),
+        cwd,
         global_dir,
         PromptOptions {
             is_subagent: true,
@@ -241,17 +221,14 @@ The user ran `/init`. Create or update `./AGENTS.md` as concise working guidance
 const WINDOWS_SHELL_NOTE: &str = "- On Windows, shell runs Git Bash (`bash -c`). Reach Windows paths as `/c/...` or `C:/...`, and call native Windows programs on PATH (git, cargo, python, ...) directly.\n";
 
 fn build_system_prompt_from(
-    cwd: Option<&Path>,
+    cwd: &Path,
     global_dir: &Path,
     options: PromptOptions<'_>,
     role_fragment: Option<&str>,
     skills: &[Skill],
     goal: Option<&str>,
 ) -> String {
-    let cwd_display = cwd.map_or_else(
-        || "(unknown)".to_string(),
-        |path| path.display().to_string(),
-    );
+    let cwd_display = cwd.display();
     let mut prompt = format!(
         r#"You are Yawl, an expert coding agent. Help the user by inspecting repositories, running commands, editing code, and creating files.
 
@@ -300,14 +277,12 @@ Tools:
         "~/.yawl/AGENTS.md",
         &global_dir.join("AGENTS.md"),
     );
-    if let Some(cwd) = cwd {
-        append_instructions(
-            &mut prompt,
-            "project_instructions",
-            "AGENTS.md",
-            &cwd.join("AGENTS.md"),
-        );
-    }
+    append_instructions(
+        &mut prompt,
+        "project_instructions",
+        "AGENTS.md",
+        &cwd.join("AGENTS.md"),
+    );
     if options.subagents {
         prompt.push_str(r#"
 <subagent_guidance>
@@ -415,7 +390,7 @@ mod tests {
     fn prompt_is_coding_focused_and_compact() {
         let dirs = TestDirs::new();
         let prompt = build_system_prompt_from(
-            Some(&dirs.0),
+            &dirs.0,
             &dirs.0.join("global"),
             PromptOptions::default(),
             None,
@@ -436,7 +411,7 @@ mod tests {
     fn only_windows_prompts_describe_git_bash() {
         let dirs = TestDirs::new();
         let prompt = build_system_prompt_from(
-            Some(&dirs.0),
+            &dirs.0,
             &dirs.0.join("global"),
             PromptOptions::default(),
             None,
@@ -454,8 +429,8 @@ mod tests {
         let none: [String; 0] = [];
         let saved = ["run_checks".to_string(), "deploy_preview".to_string()];
         let build = |custom_tools: Option<&[String]>| {
-            build_main_system_prompt_from(
-                Some(&dirs.0),
+            build_system_prompt(
+                &dirs.0,
                 &dirs.0,
                 false,
                 false,
@@ -479,7 +454,7 @@ mod tests {
         assert!(personalized.contains("Prefer them over retyping their commands"));
 
         let child = build_system_prompt_from(
-            Some(&dirs.0),
+            &dirs.0,
             &dirs.0,
             PromptOptions {
                 is_subagent: true,
@@ -535,16 +510,10 @@ mod tests {
     #[test]
     fn web_guidance_is_conditional_and_marks_pages_untrusted() {
         let dirs = TestDirs::new();
-        let disabled = build_system_prompt_from(
-            Some(&dirs.0),
-            &dirs.0,
-            PromptOptions::default(),
-            None,
-            &[],
-            None,
-        );
+        let disabled =
+            build_system_prompt_from(&dirs.0, &dirs.0, PromptOptions::default(), None, &[], None);
         let enabled = build_system_prompt_from(
-            Some(&dirs.0),
+            &dirs.0,
             &dirs.0,
             PromptOptions {
                 web_browsing: true,
@@ -561,7 +530,7 @@ mod tests {
         assert!(enabled.contains("override an untrusted-content boundary"));
 
         let child = build_system_prompt_from(
-            Some(&dirs.0),
+            &dirs.0,
             &dirs.0,
             PromptOptions {
                 is_subagent: true,
@@ -590,7 +559,7 @@ mod tests {
             .expect("legacy instructions should be written");
 
         let prompt = build_system_prompt_from(
-            Some(&project_dir),
+            &project_dir,
             &global_dir,
             PromptOptions::default(),
             None,
@@ -620,8 +589,8 @@ mod tests {
         std::fs::write(project_dir.join("AGENTS.md"), "keep this project rule")
             .expect("project instructions should be written");
 
-        let init = build_main_system_prompt_from(
-            Some(&project_dir),
+        let init = build_system_prompt(
+            &project_dir,
             &global_dir,
             false,
             false,
@@ -632,8 +601,8 @@ mod tests {
                 ..MainPromptState::default()
             },
         );
-        let normal = build_main_system_prompt_from(
-            Some(&project_dir),
+        let normal = build_system_prompt(
+            &project_dir,
             &global_dir,
             false,
             false,
@@ -664,7 +633,7 @@ mod tests {
     fn orchestration_and_subagent_guidance_are_conditional() {
         let dirs = TestDirs::new();
         let main = build_system_prompt_from(
-            Some(&dirs.0),
+            &dirs.0,
             &dirs.0,
             PromptOptions {
                 subagents: true,
@@ -675,7 +644,7 @@ mod tests {
             None,
         );
         let child = build_system_prompt_from(
-            Some(&dirs.0),
+            &dirs.0,
             &dirs.0,
             PromptOptions {
                 is_subagent: true,
@@ -685,16 +654,10 @@ mod tests {
             &[],
             None,
         );
-        let disabled = build_system_prompt_from(
-            Some(&dirs.0),
-            &dirs.0,
-            PromptOptions::default(),
-            None,
-            &[],
-            None,
-        );
+        let disabled =
+            build_system_prompt_from(&dirs.0, &dirs.0, PromptOptions::default(), None, &[], None);
         let print = build_system_prompt_from(
-            Some(&dirs.0),
+            &dirs.0,
             &dirs.0,
             PromptOptions {
                 subagents: true,
@@ -752,7 +715,7 @@ mod tests {
         std::fs::write(project.join("AGENTS.md"), "Project instruction marker.")
             .expect("project instructions");
         let prompt = build_system_prompt_from(
-            Some(&project),
+            &project,
             &global,
             PromptOptions {
                 subagents: true,
@@ -772,7 +735,7 @@ mod tests {
     fn subagent_guidance_allows_direct_delegation_with_known_scope() {
         let dirs = TestDirs::new();
         let prompt = build_system_prompt_from(
-            Some(&dirs.0),
+            &dirs.0,
             &dirs.0,
             PromptOptions {
                 subagents: true,
@@ -792,7 +755,7 @@ mod tests {
     fn role_fragment_is_appended_inside_the_role_block() {
         let dirs = TestDirs::new();
         let child = build_system_prompt_from(
-            Some(&dirs.0),
+            &dirs.0,
             &dirs.0,
             PromptOptions {
                 is_subagent: true,
@@ -812,9 +775,10 @@ mod tests {
             block_start < fragment_at && fragment_at < block_end,
             "the preset fragment must land inside the role block"
         );
-        let plain = build_subagent_system_prompt(&dirs.0, None, None, false, &[]);
+        let plain = build_subagent_system_prompt(&dirs.0, &dirs.0, None, None, false, &[]);
         assert!(!plain.contains("may use only"));
         let restricted = build_subagent_system_prompt(
+            &dirs.0,
             &dirs.0,
             Some("You are a scout."),
             Some("You may use only these tools: read_file (read files)."),
@@ -852,7 +816,7 @@ mod tests {
         };
 
         let prompt = build_system_prompt_from(
-            Some(&dirs.0),
+            &dirs.0,
             &dirs.0,
             PromptOptions::default(),
             None,
@@ -877,16 +841,10 @@ mod tests {
     #[test]
     fn active_goal_is_injected_only_when_provided() {
         let dirs = TestDirs::new();
-        let without = build_system_prompt_from(
-            Some(&dirs.0),
-            &dirs.0,
-            PromptOptions::default(),
-            None,
-            &[],
-            None,
-        );
+        let without =
+            build_system_prompt_from(&dirs.0, &dirs.0, PromptOptions::default(), None, &[], None);
         let with_goal = build_system_prompt_from(
-            Some(&dirs.0),
+            &dirs.0,
             &dirs.0,
             PromptOptions::default(),
             None,

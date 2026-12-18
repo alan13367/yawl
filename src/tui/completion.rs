@@ -91,7 +91,7 @@ pub(super) fn menu_rows(state: &mut ViewState, editor: &Editor) -> Vec<(String, 
     if let Some(query) = editor.mention_prefix() {
         return state
             .file_index
-            .matches(&query)
+            .matches(&state.work_dir, &query)
             .iter()
             .map(|path| mention_row(path))
             .collect();
@@ -171,7 +171,7 @@ fn move_completion(index: &mut usize, count: usize, key: Key) -> bool {
 /// Keys for the `@` mention menu. Unlike slash commands, Enter inserts the
 /// tag and keeps editing instead of submitting.
 fn handle_mention_key(state: &mut ViewState, editor: &mut Editor, query: &str, key: Key) -> bool {
-    let matches = state.file_index.matches(query);
+    let matches = state.file_index.matches(&state.work_dir, query);
     if matches.is_empty() {
         state.completion_index = 0;
         return false;

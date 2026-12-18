@@ -1,6 +1,6 @@
 //! Full-screen terminal UI built directly on a raw terminal and ANSI escape
 //! sequences. The terminal remains responsive while the blocking agent loop
-//! runs on a scoped worker thread.
+//! runs on a worker thread.
 
 mod clipboard;
 mod commands;
@@ -27,9 +27,7 @@ mod remote;
 mod render;
 #[cfg(test)]
 mod render_tests;
-mod search;
 mod setup;
-mod shell;
 mod state;
 #[cfg(test)]
 mod state_tests;
@@ -42,12 +40,12 @@ mod terminal_tests;
 mod test_support;
 mod theme;
 mod tool_view;
-mod transcript;
 mod worker;
 #[cfg(test)]
 mod worker_tests;
 
 use crate::agent::{Agent, TurnRequest};
+use crate::chat::{Job, Submission};
 use crate::error::Error;
 
 pub(crate) use self::setup::{TrustAnswer, ask_project_trust, run_setup};
@@ -57,14 +55,12 @@ use self::commands::{
     notice_undo, open_resume_picker, parse_command, plan, reasoning, resume, revision_text,
     settings, show_diff, show_skills, unqueue,
 };
-use self::controller::Job;
 use self::events::EventReader;
-use self::input::{Editor, Submission};
+use self::input::Editor;
 use self::picker::{open_model_picker, open_settings_picker};
 use self::state::ViewState;
 use self::subagents::open_dashboard as open_subagent_dashboard;
 use self::terminal::Terminal;
-use self::transcript::Transcript;
 
 #[cfg(test)]
 use self::commands::{activate_picker_action, busy_command};
@@ -96,26 +92,27 @@ use self::render::{
     render_loading_state, render_queued_panel, selected_row, selection_style,
 };
 #[cfg(test)]
-use self::state::{Update, advance_ticks};
+use self::state::advance_ticks;
 #[cfg(test)]
 use self::terminal::{
     ScreenPoint, TextSelection, cursor_control, highlighted_selection, selected_text,
 };
 #[cfg(test)]
-use self::transcript::{Entry, TranscriptEvent};
-#[cfg(test)]
 use self::worker::{activate_picker_action_while_busy, is_cancel_key};
+#[cfg(test)]
+use crate::chat::{Chat, Entry, Transcript, TranscriptEvent, Update};
 #[cfg(test)]
 use crate::config::{Config, UiColor};
 #[cfg(test)]
 use crate::provider::ReasoningKind;
 
-/// Runs the alternate-screen terminal interface until `/quit`.
+/// Runs the alternate-screen terminal interface until `/quit`, then returns
+/// the agent.
 ///
 /// # Errors
 ///
 /// Returns terminal setup, rendering, session, or input errors.
-pub fn run(agent: &mut Agent) -> Result<(), Error> {
+pub(crate) fn run(agent: Agent) -> Result<Agent, Error> {
     crate::install_interrupt_handler()?;
     agent.enable_interactive_questions();
     let mut terminal = Terminal::enter()?;
@@ -134,7 +131,7 @@ pub fn run(agent: &mut Agent) -> Result<(), Error> {
         &typed,
     );
     let editor = Editor::default();
-    let mut state = ViewState::from_agent(agent);
+    let mut state = ViewState::from_agent(&agent);
     if let Some(warning) = agent.session_warning() {
         state.notice(warning);
     }
@@ -145,7 +142,7 @@ pub fn run(agent: &mut Agent) -> Result<(), Error> {
 /// interrupt, or `None` with a notice when the last turn finished.
 fn continue_turn(agent: &Agent, state: &mut ViewState) -> Option<Job> {
     if !agent.can_continue() {
-        state.continue_offered = false;
+        state.chat.continue_offered = false;
         state.notice("Nothing to continue: the last turn finished.");
         return None;
     }
@@ -153,15 +150,6 @@ fn continue_turn(agent: &Agent, state: &mut ViewState) -> Option<Job> {
         displayed: None,
         request: TurnRequest::Continue,
     })
-}
-
-/// Announces a settled turn through the terminal bell when the user may be
-/// away. A queued message suppresses the ring because another turn starts
-/// immediately.
-fn notify_settled(terminal: &mut Terminal, state: &ViewState) {
-    if state.bell && state.queued_inputs.is_empty() {
-        terminal.ring_bell();
-    }
 }
 
 fn displayed_submission(editor: &Editor, input: &Submission) -> String {
@@ -337,11 +325,10 @@ fn handle_submission(
             }
             Command::Undo => match agent.undo_last_turn() {
                 Ok(report) => {
-                    state.transcript = Transcript::from_messages(agent.messages());
+                    state.rebuild_transcript(agent.messages());
                     state.refresh_welcome(agent);
-                    state.render_cache.invalidate();
-                    state.context_tokens = agent.context_tokens();
-                    state.sync_modes(agent);
+                    state.chat.context_tokens = agent.context_tokens();
+                    state.chat.sync_modes(agent);
                     notice_undo(state, report);
                 }
                 Err(error) => state.notice(format!("Could not undo: {error}")),
@@ -362,12 +349,11 @@ fn handle_submission(
             return Ok(Submitted::Handled);
         }
     };
-    let request = if agent.active_plan().is_some() {
-        TurnRequest::PlanFollowUp(agent_input)
-    } else {
-        TurnRequest::Prompt(Some(agent_input))
-    };
-    Ok(turn(Some(displayed_input), request))
+    Ok(Submitted::Start(Job::message(
+        agent,
+        displayed_input,
+        agent_input,
+    )))
 }
 
 fn prepare_goal_submission(editor: &Editor, argument: &str) -> (String, String) {

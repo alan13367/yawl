@@ -1226,7 +1226,7 @@ fn model_picker_removes_configured_models_only_after_confirmation() {
             .iter()
             .all(|item| item.description != "local:first")
     );
-    assert!(state.transcript.entries().iter().any(
+    assert!(state.chat.transcript.entries().iter().any(
         |entry| matches!(entry, Entry::Notice(text) if text.contains("Removed `local:first`"))
     ));
 
@@ -1239,7 +1239,7 @@ fn model_picker_removes_configured_models_only_after_confirmation() {
     let confirm = take_picker_action(&mut state, &mut editor, Key::Char('d')).unwrap();
     activate_picker_action(&mut agent, &mut state, confirm);
     assert_eq!(state.picker.as_ref().unwrap().title, "Choose model");
-    assert!(state.transcript.entries().iter().any(
+    assert!(state.chat.transcript.entries().iter().any(
         |entry| matches!(entry, Entry::Notice(text) if text.contains("not a configured provider model"))
     ));
     assert!(
@@ -1280,6 +1280,7 @@ fn custom_provider_setup_types_straight_into_fields_and_shows_errors_inline() {
     assert!(cursor.is_some());
     assert!(
         !state
+            .chat
             .transcript
             .entries()
             .iter()

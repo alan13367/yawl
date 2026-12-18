@@ -3,8 +3,7 @@
 
 use std::io::Read;
 
-use crate::agent::{Agent, SteerInbox};
-use crate::cancellation::CancellationToken;
+use crate::chat::{RunningJob, Submission};
 use crate::config::{Config, ConfigChange};
 use crate::error::Error;
 
@@ -13,7 +12,7 @@ use super::commands::{
     notice_config_effect, sync_display_settings, unqueue,
 };
 use super::events::{Event, EventReader, Key, MouseEvent, MouseKind};
-use super::input::{EditAction, Editor, Submission};
+use super::input::{EditAction, Editor};
 use super::picker::{
     ActivePickers, PickerAction, SettingsCategory, SettingsItem, SettingsLocation,
     open_model_picker_from_config, open_subagent_model_picker, reasoning_picker_from_config,
@@ -201,7 +200,7 @@ pub(super) fn apply_focus_events<R: Read>(
 /// Attaches the clipboard image to the draft when the current model accepts
 /// images, or explains why it cannot.
 pub(super) fn paste_clipboard_image(config: &Config, state: &mut ViewState, editor: &mut Editor) {
-    let supported = crate::model::supports_images(config, &state.model);
+    let supported = crate::model::supports_images(config, &state.chat.model);
     match editor.paste_clipboard_image(supported) {
         Ok(()) => state.scroll_offset = 0,
         Err(error) => state.notice(format!("Could not paste image: {error}.")),
@@ -212,59 +211,16 @@ pub(super) fn is_cancel_key(key: Key) -> bool {
     matches!(key, Key::Escape | Key::Ctrl('c'))
 }
 
-pub(super) fn cancel_worker(
-    thread: usize,
-    cancellation: &CancellationToken,
-    state: &mut ViewState,
-) {
-    state.queue_paused = !state.queued_inputs.is_empty() || !state.pending_steers.is_empty();
-    cancellation.cancel();
-    interrupt_thread(thread);
-    state.transcript.mark_progress();
-    state.activity = "canceling turn".into();
-}
-
-/// Gives the agent what changed while it was busy: steers it never took
-/// become queued messages, and display and reasoning settings changed
-/// against the busy config snapshot apply to it.
-pub(super) fn hand_back_busy_changes(
-    agent: &mut Agent,
-    state: &mut ViewState,
-    active_config: &Config,
-) {
-    recover_unaccepted_steers(agent, state);
-    agent.sync_display_config(active_config);
-    if let Err(error) = agent.set_reasoning_effort(active_config.reasoning_effort.clone()) {
-        state.reasoning_effort =
-            crate::model::effective_reasoning_effort(agent.config(), agent.model())
-                .map(str::to_string);
-        state.notice(format!("Could not save reasoning effort: {error}"));
-    }
-}
-
-fn recover_unaccepted_steers(agent: &Agent, state: &mut ViewState) {
-    let leftover = agent.take_unaccepted_steers();
-    let mut recovered = std::mem::take(&mut state.pending_steers);
-    if recovered.len() < leftover.len() {
-        for input in leftover.into_iter().skip(recovered.len()) {
-            recovered.push_back(input.text.into());
-        }
-    }
-    state.queued_inputs.extend(recovered);
-    if state.queue_paused && !state.queued_inputs.is_empty() {
-        state.notice("Waiting messages paused. Use /unqueue and Enter to send them when ready.");
-    }
-}
-
 pub(super) fn handle_steering_while_busy(
-    input: Submission,
+    mut input: Submission,
     state: &mut ViewState,
     editor: &Editor,
-    steers: &SteerInbox,
-    active_config: &Config,
-) -> Result<(), Error> {
+    job: &RunningJob,
+) {
+    state.scroll_offset = 0;
     // Commands and `!` shell commands never reach the model as steering:
-    // they wait in the queue and run once the job settles.
+    // they wait in the queue and run once the job settles. Pasted text that
+    // only looks like one is still collapsed here, so it steers.
     let command = input.text.trim().starts_with('/');
     if command || input.text.starts_with('!') {
         if command {
@@ -272,34 +228,15 @@ pub(super) fn handle_steering_while_busy(
                 "Commands cannot be sent as steering. They stay queued or run as usual with Enter.",
             );
         }
-        let mut input = input;
         editor.expand_pastes_in_submission(&mut input);
-        state.queued_inputs.push_back(input);
-        state.scroll_offset = 0;
-        return Ok(());
+        state.chat.queued_inputs.push_back(input);
+        return;
     }
-    let agent_text = editor.expand_submission(&input.text);
-    let agent_input = match input.turn_input(agent_text) {
-        Ok(input) => input,
-        Err(error) => {
-            state.notice(format!("Could not prepare images: {error}."));
-            return Ok(());
-        }
-    };
-    if !agent_input.images.is_empty() && !crate::model::supports_images(active_config, &state.model)
-    {
-        state.notice(format!(
-            "Model '{}' does not accept image input.",
-            state.model
-        ));
-        return Ok(());
+    let text = editor.expand_submission(&input.text);
+    editor.expand_pastes_in_submission(&mut input);
+    if let Err(error) = job.steer(&mut state.chat, input, text) {
+        state.notice(error);
     }
-    steers.push(agent_input);
-    let mut pending = input;
-    editor.expand_pastes_in_submission(&mut pending);
-    state.pending_steers.push_back(pending);
-    state.scroll_offset = 0;
-    Ok(())
 }
 
 pub(super) fn handle_submission_while_busy(
@@ -313,17 +250,20 @@ pub(super) fn handle_submission_while_busy(
     match busy_command(&input.text) {
         Some((Command::Settings, _)) => state.picker = Some(active_pickers.settings.clone()),
         Some((Command::Model, _)) => {
-            let selected_model = state.model.clone();
+            let selected_model = state.chat.model.clone();
             open_model_picker_from_config(active_config, &selected_model, state, false);
         }
         Some((Command::Reasoning, argument)) => {
             if argument.is_empty() {
-                if crate::model::reasoning_efforts(active_config, &state.model).is_empty() {
-                    state.notice(format!("{} does not expose reasoning levels.", state.model));
+                if crate::model::reasoning_efforts(active_config, &state.chat.model).is_empty() {
+                    state.notice(format!(
+                        "{} does not expose reasoning levels.",
+                        state.chat.model
+                    ));
                 } else {
                     state.picker = Some(reasoning_picker_from_config(
                         active_config,
-                        &state.model,
+                        &state.chat.model,
                         false,
                     ));
                 }
@@ -346,7 +286,7 @@ pub(super) fn handle_submission_while_busy(
         Some((Command::Remote, argument)) => super::remote::command(terminal, state, &argument),
         // The table only lets the commands above through while busy.
         Some(_) | None => {
-            state.queued_inputs.push_back(input);
+            state.chat.queued_inputs.push_back(input);
             state.scroll_offset = 0;
         }
     }
@@ -354,20 +294,23 @@ pub(super) fn handle_submission_while_busy(
 }
 
 pub(super) fn set_reasoning_while_busy(config: &mut Config, state: &mut ViewState, argument: &str) {
-    let supported = crate::model::reasoning_efforts(config, &state.model);
+    let supported = crate::model::reasoning_efforts(config, &state.chat.model);
     let effort = argument.to_ascii_lowercase();
     if effort == "default" {
         config.reasoning_effort = None;
-        state.reasoning_effort = None;
+        state.chat.reasoning_effort = None;
     } else if supported.contains(&effort.as_str()) {
         config.reasoning_effort = Some(effort.clone());
-        state.reasoning_effort = Some(effort);
+        state.chat.reasoning_effort = Some(effort);
     } else if supported.is_empty() {
-        state.notice(format!("{} does not expose reasoning levels.", state.model));
+        state.notice(format!(
+            "{} does not expose reasoning levels.",
+            state.chat.model
+        ));
     } else {
         state.notice(format!(
             "{} supports default, {}.",
-            state.model,
+            state.chat.model,
             supported.join(", ")
         ));
     }
@@ -417,12 +360,12 @@ pub(super) fn activate_picker_action_while_busy(
             let selected_model = active_config
                 .model
                 .as_deref()
-                .unwrap_or(&state.model)
+                .unwrap_or(&state.chat.model)
                 .to_string();
             open_model_picker_from_config(active_config, &selected_model, state, true);
         }
         PickerAction::OpenModels { save: false } => {
-            let selected_model = state.model.clone();
+            let selected_model = state.chat.model.clone();
             open_model_picker_from_config(active_config, &selected_model, state, false);
         }
         PickerAction::ReturnToModels { save, selected } => {
@@ -445,7 +388,7 @@ pub(super) fn activate_picker_action_while_busy(
         PickerAction::OpenReasoning { save: false } => {
             state.picker = Some(reasoning_picker_from_config(
                 active_config,
-                &state.model,
+                &state.chat.model,
                 false,
             ));
         }
@@ -494,16 +437,20 @@ pub(super) fn activate_picker_action_while_busy(
         | PickerAction::ClearQueued => {}
         action => {
             state.pending_actions.push_back(action);
-            state.activity = "change queued until the active response finishes".into();
+            state.chat.activity = "change queued until the active response finishes".into();
         }
     }
 }
 
 fn open_busy_model_picker(config: &Config, state: &mut ViewState, save: bool, selected: usize) {
     let selected_model = if save {
-        config.model.as_deref().unwrap_or(&state.model).to_string()
+        config
+            .model
+            .as_deref()
+            .unwrap_or(&state.chat.model)
+            .to_string()
     } else {
-        state.model.clone()
+        state.chat.model.clone()
     };
     open_model_picker_from_config(config, &selected_model, state, save);
     select_picker_item(state, selected);
@@ -651,14 +598,6 @@ pub(super) fn apply_display_config_while_busy(
     }
 }
 
-pub(super) fn native_thread_id() -> usize {
-    crate::cancellation::native_thread_id()
-}
-
-pub(super) fn interrupt_thread(thread: usize) {
-    crate::cancellation::wake_thread(thread);
-}
-
 #[cfg(test)]
 mod question_tests {
     use super::*;
@@ -786,44 +725,5 @@ mod question_tests {
         mark_question_present(Some(&active), &broker);
         assert!(broker.snapshot().expect("pending").remaining.is_none());
         finish_pending(&broker, handle);
-    }
-}
-
-#[cfg(test)]
-mod completion_tests {
-    use super::*;
-
-    #[test]
-    fn reasoning_save_failure_is_reported_and_reverts_the_view() {
-        for successful in [true, false] {
-            let root = crate::test_support::unique_temp_dir(&format!("worker-save-{successful}"));
-            let config = Config {
-                home_dir: root.join("home"),
-                project_dir: root.join("project/.yawl"),
-                reasoning_effort: Some("low".into()),
-                ..Config::test_default()
-            };
-            let cwd = root.join("project");
-            let mut session = crate::session::Session::create(
-                &config.session_dirs(&cwd).project,
-                &cwd,
-                "openai-codex:gpt-5.4",
-            )
-            .unwrap();
-            session.fail_append_after(0);
-            let mut agent = Agent::new(config, "openai-codex:gpt-5.4".into(), session);
-            let mut state = ViewState::from_agent(&agent);
-            state.reasoning_effort = Some("high".into());
-            let mut active_config = agent.config().clone();
-            active_config.reasoning_effort = Some("high".into());
-            hand_back_busy_changes(&mut agent, &mut state, &active_config);
-            assert_eq!(agent.config().reasoning_effort.as_deref(), Some("low"));
-            assert_eq!(state.reasoning_effort.as_deref(), Some("low"));
-            assert!(state.transcript.entries().iter().any(|entry| matches!(
-                entry, super::super::transcript::Entry::Notice(message)
-                    if message.contains("Could not save reasoning effort")
-            )));
-            std::fs::remove_dir_all(root).unwrap();
-        }
     }
 }

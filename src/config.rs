@@ -125,7 +125,12 @@ pub struct Config {
     pub openai_api_key: Option<String>,
     /// `~/.yawl`.
     pub home_dir: PathBuf,
-    /// `./.yawl`.
+    /// The directory the agent works in: where its commands run, what its
+    /// relative paths mean, and which project its sessions belong to. Nothing
+    /// below startup may ask the process for its directory instead, because
+    /// one process can hold agents for several projects.
+    pub work_dir: PathBuf,
+    /// `.yawl` in the working directory.
     pub project_dir: PathBuf,
     /// True when `./.yawl/config.json` set a trust-gated field (provider
     /// endpoint, base URL, or credential) that has not been applied yet.
@@ -175,6 +180,11 @@ impl Config {
 
     pub fn project_config_path(&self) -> PathBuf {
         self.project_dir.join("config.json")
+    }
+
+    /// The project config's path for messages, relative to the project.
+    pub(crate) fn shown_project_config_path(&self) -> PathBuf {
+        crate::paths::relative_to(&self.project_config_path(), &self.work_dir).to_path_buf()
     }
 
     pub fn sessions_dir(&self) -> PathBuf {
@@ -230,8 +240,9 @@ pub struct SessionDirs {
     pub search: Vec<PathBuf>,
 }
 
-/// Returns the canonical working directory that scopes new sessions,
-/// defaulting to `.` when the process environment cannot be queried.
+/// The process's canonical working directory, defaulting to `.` when it cannot
+/// be queried. Only startup and the terminal front end may use it; everything
+/// else works in [`Config::work_dir`].
 pub fn working_dir() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     crate::paths::canonicalize(&cwd).unwrap_or(cwd)

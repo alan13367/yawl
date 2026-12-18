@@ -134,10 +134,10 @@ pub(in crate::tui) struct WelcomeDetails {
 
 impl WelcomeDetails {
     pub(in crate::tui) fn gather(agent: &Agent, skill_count: usize) -> Self {
-        let cwd = crate::config::working_dir();
+        let cwd = &agent.config().work_dir;
         let home = std::env::home_dir();
-        let mut location = home_relative(&cwd, home.as_deref());
-        if let Some(branch) = git_branch(&cwd) {
+        let mut location = home_relative(cwd, home.as_deref());
+        if let Some(branch) = git_branch(cwd) {
             location.push_str(" · ");
             location.push_str(&branch);
         }
@@ -153,15 +153,13 @@ impl WelcomeDetails {
         if skill_count > 0 {
             facts.push(count_label(skill_count, "skill"));
         }
-        let earlier = crate::session::list(&agent.config().session_dirs(&cwd).project).map_or(
-            0,
-            |sessions| {
+        let earlier =
+            crate::session::list(&agent.config().session_dirs(cwd).project).map_or(0, |sessions| {
                 sessions
                     .iter()
                     .filter(|session| session.id != agent.session_id())
                     .count()
-            },
-        );
+            });
         if earlier > 0 {
             facts.push(format!(
                 "{} · /resume",

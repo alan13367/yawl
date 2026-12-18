@@ -9,8 +9,7 @@ use serde_json::Value;
 
 use super::card::{prefixed_lines, preview_lines, sanitize_line, text_lines, wrap_chars};
 use super::{
-    CALL_PREVIEW_LINES, SHELL_COMMAND_PREVIEW_ROWS, SubagentLabel, Tone, ToolLine, edit_diff,
-    format_elapsed,
+    CALL_PREVIEW_LINES, SHELL_COMMAND_PREVIEW_ROWS, SubagentLabel, Tone, ToolLine, format_elapsed,
 };
 
 pub(super) struct BackgroundStartDetails {
@@ -23,6 +22,13 @@ pub(super) struct BackgroundOutputDetails {
     pub(super) status: String,
     pub(super) pid: String,
     pub(super) lines: Vec<ToolLine>,
+}
+
+fn diff_rows(old: &str, new: &str) -> Vec<ToolLine> {
+    crate::chat::edit_diff(old, new)
+        .iter()
+        .map(ToolLine::from)
+        .collect()
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -202,9 +208,9 @@ pub(super) fn render_call(
             )];
             let old = string_arg(args, "old_string");
             let new = string_arg(args, "new_string");
-            let mut diff = Vec::new();
+            let mut diff: Vec<ToolLine> = Vec::new();
             if old.is_some() || new.is_some() {
-                diff = edit_diff(old.unwrap_or_default(), new.unwrap_or_default());
+                diff = diff_rows(old.unwrap_or_default(), new.unwrap_or_default());
             }
             let edits = args
                 .and_then(|args| args.get("edits"))
@@ -213,7 +219,7 @@ pub(super) fn render_call(
                 if !diff.is_empty() {
                     diff.push(ToolLine::new("", Tone::Output));
                 }
-                diff.extend(edit_diff(
+                diff.extend(diff_rows(
                     string_arg(Some(edit), "old_string").unwrap_or_default(),
                     string_arg(Some(edit), "new_string").unwrap_or_default(),
                 ));
@@ -681,8 +687,8 @@ fn generic_summary(args: Option<&Value>, raw_args: &str) -> String {
 }
 
 fn display_path(path: &str) -> String {
-    // Models copy the working directory from the prompt, which may spell it
-    // through a symlink, so both spellings count.
+    // The terminal front end always works in the process's directory. Models
+    // may spell it through a symlink, so both spellings count.
     let cwd = std::env::current_dir().ok();
     let canonical = cwd
         .as_deref()

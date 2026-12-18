@@ -65,7 +65,7 @@ pub(super) fn edit_entry() -> ToolEntry {
         }, ToolImpl::EditFile)
 }
 
-pub(in crate::tools) fn write_file(args: &Value) -> ToolOutcome {
+pub(in crate::tools) fn write_file(args: &Value, work_dir: &Path) -> ToolOutcome {
     let path = match str_arg(args, "path") {
         Ok(p) => p,
         Err(e) => return e,
@@ -79,15 +79,16 @@ pub(in crate::tools) fn write_file(args: &Value) -> ToolOutcome {
     }
     if let Some(parent) = Path::new(path).parent()
         && !parent.as_os_str().is_empty()
-        && let Err(e) = std::fs::create_dir_all(parent)
+        && let Err(e) = std::fs::create_dir_all(work_dir.join(parent))
     {
         return ToolOutcome::error(format!("cannot create {}: {e}", parent.display()));
     }
-    let previous = fs::metadata(path)
+    let target = work_dir.join(path);
+    let previous = fs::metadata(&target)
         .ok()
         .filter(fs::Metadata::is_file)
         .map(|metadata| metadata.len());
-    match write_atomically(Path::new(path), content.as_bytes()) {
+    match write_atomically(&target, content.as_bytes()) {
         Ok(()) => ToolOutcome::ok(match previous {
             Some(previous) => format!(
                 "overwrote {path} ({} bytes; previously {previous} bytes)",
@@ -212,7 +213,7 @@ fn applied_location(applied: &Applied) -> String {
     }
 }
 
-pub(in crate::tools) fn edit_file(args: &Value) -> ToolOutcome {
+pub(in crate::tools) fn edit_file(args: &Value, work_dir: &Path) -> ToolOutcome {
     let path = match str_arg(args, "path") {
         Ok(p) => p,
         Err(e) => return e,
@@ -224,7 +225,8 @@ pub(in crate::tools) fn edit_file(args: &Value) -> ToolOutcome {
     if let Err(error) = reject_device(path) {
         return ToolOutcome::error(error);
     }
-    match std::fs::metadata(path) {
+    let target = work_dir.join(path);
+    match std::fs::metadata(&target) {
         Ok(metadata) if metadata.len() > MAX_EDIT_FILE_BYTES => {
             return ToolOutcome::error(format!(
                 "{path} exceeds the {MAX_EDIT_FILE_BYTES}-byte edit limit; use shell tools to edit it"
@@ -233,7 +235,7 @@ pub(in crate::tools) fn edit_file(args: &Value) -> ToolOutcome {
         Ok(_) => {}
         Err(e) => return ToolOutcome::error(format!("cannot read {path}: {e}")),
     }
-    let text = match std::fs::read_to_string(path) {
+    let text = match std::fs::read_to_string(&target) {
         Ok(t) => t,
         Err(e) => return ToolOutcome::error(format!("cannot read {path}: {e}")),
     };
@@ -262,7 +264,7 @@ pub(in crate::tools) fn edit_file(args: &Value) -> ToolOutcome {
             Err(error) => return ToolOutcome::error(error),
         }
     }
-    if let Err(e) = write_atomically(Path::new(path), current.as_bytes()) {
+    if let Err(e) = write_atomically(&target, current.as_bytes()) {
         return ToolOutcome::error(format!("cannot write {path}: {e}"));
     }
     let crlf = applied_edits.iter().any(|applied| applied.crlf);
@@ -565,6 +567,15 @@ fn not_found_hint(text: &str, old: &str) -> String {
 mod tests {
     use super::super::test_support::{TestDir, temp_path};
     use super::*;
+
+    // The fixtures use absolute paths, so the working directory is unused.
+    fn write_file(args: &Value) -> ToolOutcome {
+        super::write_file(args, Path::new(""))
+    }
+
+    fn edit_file(args: &Value) -> ToolOutcome {
+        super::edit_file(args, Path::new(""))
+    }
 
     #[test]
     fn edit_file_requires_unique_match() -> std::io::Result<()> {

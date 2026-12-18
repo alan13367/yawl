@@ -1,18 +1,15 @@
-//! The TUI event loop. One loop serves an idle agent and an agent lent to a
-//! scoped worker thread for a job; only submissions, picker actions, and a
+//! The TUI event loop. One loop serves an idle agent and an agent handed to
+//! a worker thread for a job; only submissions, picker actions, and a
 //! few keys behave differently while a job runs.
 //!
-//! While a job runs the worker owns `&mut Agent`, so the UI cannot reach the
-//! agent by construction: busy commands act on a snapshot of the config,
+//! While a job runs the worker owns the agent, so the UI cannot reach it by
+//! construction: busy commands act on the config snapshot in the running job,
 //! which is handed back when the job settles.
 
 use std::io::Read;
-use std::sync::mpsc::{self, Receiver};
-use std::thread::{Scope, ScopedJoinHandle};
 
-use crate::agent::{Agent, SteerInbox, TurnRequest};
-use crate::cancellation::CancellationToken;
-use crate::config::Config;
+use crate::agent::{Agent, TurnRequest};
+use crate::chat::{Job, RunningJob, Submission};
 use crate::error::Error;
 
 use super::commands::{
@@ -20,77 +17,39 @@ use super::commands::{
 };
 use super::completion::handle_completion_key;
 use super::events::{Event, EventReader, Key, event_requests_redraw};
-use super::input::{EditAction, Editor, Submission};
+use super::input::{EditAction, Editor};
 use super::picker::{
     ActivePickers, PickerAction, paste_into_picker, picker_is_editing, picker_is_plan_handoff,
     poll_model_picker, sync_color_preview, take_picker_action,
 };
-use super::state::{Update, ViewState, advance_ticks, scroll, toggle_tool_expansion};
+use super::state::{ViewState, advance_ticks, scroll, toggle_tool_expansion};
 use super::terminal::Terminal;
 use super::worker::{
-    activate_picker_action_while_busy, apply_focus_events, cancel_worker, hand_back_busy_changes,
-    handle_mouse_selection, handle_question_key, handle_steering_while_busy,
-    handle_submission_while_busy, interrupt_thread, is_cancel_key, mark_question_present,
-    native_thread_id, paste_clipboard_image, paste_question_answer, sync_question,
+    activate_picker_action_while_busy, apply_focus_events, handle_mouse_selection,
+    handle_question_key, handle_steering_while_busy, handle_submission_while_busy, is_cancel_key,
+    mark_question_present, paste_clipboard_image, paste_question_answer, sync_question,
 };
 use super::{
-    Submitted, connection, continue_turn, git, handle_submission, navigation, notify_settled,
-    processes, subagents,
+    Submitted, connection, continue_turn, git, handle_submission, navigation, processes, subagents,
 };
 
-/// Work that runs on the worker thread while the UI stays live.
-pub(super) enum Job {
-    /// One agent turn. `displayed` is the user text added to the transcript.
-    Turn {
-        displayed: Option<String>,
-        request: TurnRequest,
-    },
-    /// `/compact`.
-    Compact,
-    /// A follow-up turn on subagent results that arrived while idle.
-    Deferred,
-    /// Fetches a browser for the `browser` tool.
-    DownloadBrowser,
-    /// A command typed after `!` in the composer. The model replies once
-    /// it is recorded, unless the user canceled it.
-    Shell { script: String },
+/// A job in progress, with the settings pickers that work without the agent.
+struct Busy {
+    job: RunningJob,
+    pickers: ActivePickers,
 }
 
-enum JobOutcome {
-    Turn(Result<bool, Error>),
-    Compact(Result<(), Error>),
-    Deferred(Result<Option<bool>, Error>),
-    DownloadBrowser(Result<std::path::PathBuf, String>),
-    /// A recorded run's checkpoint warning, or why the run failed.
-    Shell(Result<Option<String>, String>),
-}
-
-/// A job in progress and the busy-mode view of the agent: handles the UI
-/// may use without the agent, and the config snapshot busy commands change.
-struct RunningJob<'scope, 'env> {
-    handle: ScopedJoinHandle<'scope, (&'env mut Agent, JobOutcome)>,
-    updates: Receiver<Update>,
-    thread: usize,
-    cancellation: CancellationToken,
-    steers: SteerInbox,
-    background: crate::background::BackgroundProcessManager,
-    questions: crate::tools::QuestionBroker,
-    active_pickers: ActivePickers,
-    active_config: Config,
-    /// The reasoning effort last forwarded to the worker.
-    last_reasoning: Option<String>,
-}
-
-struct Controller<'scope, 'env, R> {
-    scope: &'scope Scope<'scope, 'env>,
+struct Controller<R> {
     /// `None` while a job owns the agent.
-    agent: Option<&'env mut Agent>,
-    job: Option<RunningJob<'scope, 'env>>,
+    agent: Option<Agent>,
     state: ViewState,
     editor: Editor,
     terminal: Terminal,
     events: EventReader<R>,
     needs_draw: bool,
+    /// Last, so the terminal is restored before a job that an error cut
+    /// short is waited for.
+    busy: Option<Busy>,
 }
 
 /// Whether the loop keeps running after handling something.
@@ -99,33 +58,34 @@ enum Flow {
     Quit,
 }
 
-/// Runs the loop until `/quit`.
+/// Runs the loop until `/quit` and returns the agent.
 pub(super) fn run<R: Read>(
-    agent: &mut Agent,
+    agent: Agent,
     state: ViewState,
     editor: Editor,
     terminal: Terminal,
     events: EventReader<R>,
-) -> Result<(), Error> {
-    std::thread::scope(|scope| {
-        Controller {
-            scope,
-            agent: Some(agent),
-            job: None,
-            state,
-            editor,
-            terminal,
-            events,
-            needs_draw: true,
-        }
-        .run()
-    })
+) -> Result<Agent, Error> {
+    let mut controller = Controller {
+        agent: Some(agent),
+        state,
+        editor,
+        terminal,
+        events,
+        needs_draw: true,
+        busy: None,
+    };
+    controller.run()?;
+    controller
+        .agent
+        .take()
+        .ok_or_else(|| Error::Protocol("the interface closed while a job was running".into()))
 }
 
-impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
+impl<R: Read> Controller<R> {
     fn run(&mut self) -> Result<(), Error> {
         loop {
-            if self.job.is_some() {
+            if self.busy.is_some() {
                 self.sync_job_view();
                 if self.job_finished() {
                     self.finish_job()?;
@@ -145,7 +105,9 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
             if let Flow::Quit = self.handle_batch(event)? {
                 return Ok(());
             }
-            self.forward_reasoning_change();
+            if let Some(busy) = &mut self.busy {
+                busy.job.forward_reasoning();
+            }
         }
     }
 
@@ -158,7 +120,7 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
     /// subagent results, queued picker changes, and queued messages.
     /// `None` means nothing was waiting.
     fn start_idle_work(&mut self) -> Result<Option<Flow>, Error> {
-        let Some(agent) = self.agent.as_deref_mut() else {
+        let Some(agent) = self.agent.as_mut() else {
             return Ok(None);
         };
         if self.state.pending_plan_implementation {
@@ -183,8 +145,8 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
             return Ok(Some(Flow::Continue));
         }
         if self.state.picker.is_none()
-            && !self.state.queue_paused
-            && let Some(input) = self.state.queued_inputs.pop_front()
+            && !self.state.chat.queue_paused
+            && let Some(input) = self.state.chat.queued_inputs.pop_front()
         {
             return self.submit(input).map(Some);
         }
@@ -193,7 +155,7 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
 
     /// Handles an idle submission, starting the job it asks for.
     fn submit(&mut self, input: Submission) -> Result<Flow, Error> {
-        let Some(agent) = self.agent.as_deref_mut() else {
+        let Some(agent) = self.agent.as_mut() else {
             return Ok(Flow::Continue);
         };
         match handle_submission(
@@ -216,245 +178,56 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
         let Some(agent) = self.agent.take() else {
             return Ok(());
         };
-        match &job {
-            Job::Turn { displayed, request } => {
-                self.state.continue_offered = false;
-                if let Some(displayed) = displayed {
-                    self.state.transcript.push_user(displayed.clone());
-                }
-                self.state.begin_turn("sending");
-                self.state.sync_modes(agent);
-                self.state.goal_running = matches!(request, TurnRequest::Goal);
-                self.state.scroll_offset = 0;
-            }
-            Job::Compact => self.state.apply(Update::Compacting),
-            Job::Deferred => self.state.begin_turn("delivering subagent results"),
-            Job::DownloadBrowser => self.state.apply(Update::DownloadingBrowser(0)),
-            Job::Shell { script } => {
-                self.state.transcript.begin_shell(script);
-                self.state.activity = "running command".into();
-            }
+        if matches!(job, Job::Turn { .. }) {
+            self.state.scroll_offset = 0;
         }
-        self.draw()?;
-        let active_config = agent.config().clone();
-        let active_pickers = ActivePickers::from_agent(agent);
-        let cancellation = agent.cancellation_token();
-        let steers = agent.steer_inbox();
-        let background = agent.background_processes();
-        let questions = agent.question_broker();
-        agent.clear_cancellation();
-        let (updates_tx, updates) = mpsc::channel();
-        let (thread_tx, thread_rx) = mpsc::channel();
-        let handle = self.scope.spawn(move || {
-            let _ = thread_tx.send(native_thread_id());
-            let progress = updates_tx.clone();
-            let mut sink = |event: crate::agent::TurnEvent<'_>| {
-                let _ = updates_tx.send(Update::from_event(event));
-            };
-            let outcome = match job {
-                Job::Turn { request, .. } => JobOutcome::Turn(agent.run(request, &mut sink)),
-                Job::Compact => JobOutcome::Compact(agent.compact(&mut sink)),
-                Job::Deferred => {
-                    JobOutcome::Deferred(agent.run_deferred_subagent_results(&mut sink))
-                }
-                Job::DownloadBrowser => {
-                    let home = agent.config().home_dir.clone();
-                    JobOutcome::DownloadBrowser(crate::cancellation::scope(
-                        &agent.cancellation_token(),
-                        || {
-                            crate::tools::browser::install(&home, &mut |percent| {
-                                let _ = progress.send(Update::DownloadingBrowser(percent));
-                            })
-                        },
-                    ))
-                }
-                Job::Shell { script } => {
-                    JobOutcome::Shell(super::shell::run(agent, &script, &progress))
-                }
-            };
-            (agent, outcome)
-        });
-        let thread = thread_rx
-            .recv()
-            .map_err(|_| Error::Protocol("agent worker did not start".into()))?;
-        self.job = Some(RunningJob {
-            handle,
-            updates,
-            thread,
-            cancellation,
-            steers,
-            background,
-            questions,
-            last_reasoning: active_config.reasoning_effort.clone(),
-            active_pickers,
-            active_config,
-        });
-        Ok(())
+        let pickers = ActivePickers::from_agent(&agent);
+        let job = RunningJob::start(agent, job, &mut self.state.chat)?;
+        self.busy = Some(Busy { job, pickers });
+        self.draw()
     }
 
     /// Applies the worker's progress and the pending question.
     fn sync_job_view(&mut self) {
-        let Some(job) = &self.job else {
+        let Some(Busy { job, .. }) = &self.busy else {
             return;
         };
         self.needs_draw |= sync_question(&mut self.terminal, &mut self.state, &job.questions);
-        while let Ok(update) = job.updates.try_recv() {
-            self.state.apply(update);
-            self.needs_draw = true;
-        }
+        self.needs_draw |= job.sync(&mut self.state.chat);
     }
 
     fn job_finished(&self) -> bool {
-        self.job
+        self.busy
             .as_ref()
-            .is_some_and(|job| job.handle.is_finished())
+            .is_some_and(|busy| busy.job.is_finished())
     }
 
     /// Takes the agent back from a finished job and settles the view.
     fn finish_job(&mut self) -> Result<(), Error> {
-        let Some(job) = self.job.take() else {
+        let Some(Busy { job, .. }) = self.busy.take() else {
             return Ok(());
         };
-        let (agent, outcome) = job
-            .handle
-            .join()
-            .map_err(|_| Error::Protocol("agent worker stopped unexpectedly".into()))?;
-        while let Ok(update) = job.updates.try_recv() {
-            self.state.apply(update);
-        }
-        self.state.question = None;
-        self.draw()?;
-        // Tool time is recorded after the last request of an interrupted turn.
-        self.state.usage = agent.usage();
-        hand_back_busy_changes(agent, &mut self.state, &job.active_config);
-        let mut shell_follow_up = false;
-        match outcome {
-            JobOutcome::Turn(result) => self.finish_turn(agent, result),
-            JobOutcome::Compact(result) => {
-                self.state.activity.clear();
-                match result {
-                    Ok(()) => {}
-                    Err(Error::Interrupted) => self.state.notice("Compaction interrupted."),
-                    Err(error) => self.state.notice(format!("Compaction failed: {error}")),
-                }
-            }
-            JobOutcome::DownloadBrowser(result) => {
-                crate::set_interrupted(false);
-                self.state.activity.clear();
-                self.state.notice(match result {
-                    Ok(path) => format!(
-                        "Browser installed at `{}`. The model can now test local pages.",
-                        path.display()
-                    ),
-                    Err(error) => format!("Browser not installed: {error}."),
-                });
-            }
-            JobOutcome::Shell(result) => {
-                shell_follow_up =
-                    self.finish_shell(agent, result, job.cancellation.is_canceled())?;
-            }
-            JobOutcome::Deferred(result) => {
-                match result {
-                    Ok(Some(true) | None) => {}
-                    Ok(Some(false)) | Err(Error::Interrupted) => {
-                        self.state.notice("Subagent result follow-up interrupted.");
-                    }
-                    Err(error) => self
-                        .state
-                        .notice(format!("Subagent result follow-up failed: {error}")),
-                }
-                self.state.rebuild_transcript(agent.messages());
-                self.state.activity.clear();
-                self.state.turn_started = None;
-                notify_settled(&mut self.terminal, &self.state);
-                self.draw()?;
-            }
-        }
+        let (agent, settled) = job.finish(&mut self.state.chat)?;
         self.agent = Some(agent);
+        // A Ctrl+C meant for the job must not act on what comes next.
+        crate::set_interrupted(false);
         self.needs_draw = true;
-        if shell_follow_up {
-            // The model replies to the recorded run, so a failed command gets
-            // an explanation without the user asking.
-            self.start_job(Job::Turn {
-                displayed: None,
-                request: TurnRequest::Prompt(None),
-            })?;
+        self.state.question = None;
+        if settled.rebuilt {
+            self.state.render_cache.invalidate();
         }
-        Ok(())
-    }
-
-    /// Settles a `!` run and says whether the model should reply to it.
-    fn finish_shell(
-        &mut self,
-        agent: &Agent,
-        result: Result<Option<String>, String>,
-        canceled: bool,
-    ) -> Result<bool, Error> {
-        crate::set_interrupted(false);
-        self.state.activity.clear();
-        self.state.rebuild_transcript(agent.messages());
-        let reply = super::shell::wants_reply(&result, canceled);
-        match result {
-            Ok(None) => {}
-            Ok(Some(warning)) => self.state.notice(warning),
-            Err(error) => self.state.notice(format!("{error}.")),
+        for notice in settled.notices {
+            self.state.notice(notice);
         }
-        self.state.context_tokens = agent.context_tokens();
-        // A reply rings the bell when it settles instead.
-        if !reply {
-            notify_settled(&mut self.terminal, &self.state);
+        if settled.announce && self.state.bell {
+            self.terminal.ring_bell();
         }
-        self.draw()?;
-        Ok(reply)
-    }
-
-    fn finish_turn(&mut self, agent: &Agent, result: Result<bool, Error>) {
-        let state = &mut self.state;
-        state.sync_modes(agent);
-        state.transcript.finish_streaming_response();
-        let completed = match result {
-            Ok(true) => true,
-            Ok(false) | Err(Error::Interrupted) => {
-                if agent.can_continue() {
-                    state.notice("Turn interrupted. Type /continue to pick it up again.");
-                } else {
-                    state.notice("Turn interrupted.");
-                }
-                false
-            }
-            Err(error) => {
-                state.continue_offered = agent.can_continue();
-                if state.continue_offered {
-                    state.notice(format!(
-                        "Request failed: {error}\nPress Enter to continue where it stopped, or type a new message."
-                    ));
-                } else {
-                    state.notice(format!("Request failed: {error}"));
-                }
-                false
-            }
-        };
-        crate::set_interrupted(false);
-        state.activity.clear();
-        state.turn_started = None;
-        state.goal_running = false;
-        notify_settled(&mut self.terminal, state);
-        // Only a turn that ended through plan_complete offers the handoff;
-        // follow-up turns replying to unrelated requests must not.
-        if completed && agent.plan_ready_this_turn() {
-            state.picker = Some(plan_handoff_picker());
+        if settled.plan_ready {
+            self.state.picker = Some(plan_handoff_picker());
         }
-    }
-
-    /// Hands a reasoning change made by a busy command to the worker, which
-    /// applies it before its next request.
-    fn forward_reasoning_change(&mut self) {
-        if let Some(job) = &mut self.job
-            && job.active_config.reasoning_effort != job.last_reasoning
-        {
-            job.last_reasoning
-                .clone_from(&job.active_config.reasoning_effort);
-            job.steers.set_reasoning_effort(job.last_reasoning.clone());
+        match settled.follow_up {
+            Some(job) => self.start_job(job),
+            None => Ok(()),
         }
     }
 
@@ -486,13 +259,8 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
                 self.interrupt();
                 self.needs_draw = true;
             }
-            if let Some(job) = &self.job
-                && job.cancellation.is_canceled()
-            {
-                // Keep waking a canceled worker until it settles: a wake that
-                // lands just before it blocks in a read is otherwise lost and
-                // the turn would hang on "canceling".
-                interrupt_thread(job.thread);
+            if let Some(busy) = &self.busy {
+                busy.job.nudge();
             }
         }
         // Dashboards and modals own every event while open.
@@ -516,7 +284,7 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
             git::handle_event(&mut self.state, &mut self.editor, event);
             return Ok(Flow::Continue);
         }
-        if self.job.is_some() && self.state.question.is_some() {
+        if self.busy.is_some() && self.state.question.is_some() {
             self.handle_question_event(event)?;
             return Ok(Flow::Continue);
         }
@@ -550,26 +318,24 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
             return;
         }
         self.state.subagent_manager.interrupt_all();
-        match &self.job {
-            Some(job) => {
-                job.questions.cancel_pending();
-                cancel_worker(job.thread, &job.cancellation, &mut self.state);
+        match &self.busy {
+            Some(Busy { job, .. }) => {
+                job.cancel(&mut self.state.chat);
             }
             None => {
                 self.editor.clear();
-                self.state.activity = "input cleared".into();
+                self.state.chat.activity = "input cleared".into();
             }
         }
     }
 
     fn handle_question_event(&mut self, event: Event) -> Result<(), Error> {
-        let Some(job) = &self.job else {
+        let Some(Busy { job, .. }) = &self.busy else {
             return Ok(());
         };
         match event {
             Event::Key(Key::Ctrl('c')) => {
-                job.questions.cancel_pending();
-                cancel_worker(job.thread, &job.cancellation, &mut self.state);
+                job.cancel(&mut self.state.chat);
             }
             Event::Key(Key::Escape)
                 if self
@@ -578,8 +344,7 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
                     .as_ref()
                     .is_none_or(|question| !question.is_custom()) =>
             {
-                job.questions.cancel_pending();
-                cancel_worker(job.thread, &job.cancellation, &mut self.state);
+                job.cancel(&mut self.state.chat);
             }
             Event::Key(key) => {
                 if let Some(question) = self.state.question.as_mut() {
@@ -616,7 +381,7 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
     fn handle_picker_event(&mut self, event: Event) -> Result<Flow, Error> {
         // The plan handoff picker sits over the finished plan, which stays
         // scrollable while the agent is idle.
-        let plan_handoff = self.job.is_none()
+        let plan_handoff = self.busy.is_none()
             && self
                 .state
                 .picker
@@ -648,42 +413,36 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
     }
 
     fn activate_picker(&mut self, action: PickerAction) {
-        if let Some(agent) = self.agent.as_deref_mut() {
+        if let Some(agent) = self.agent.as_mut() {
             activate_picker_action(agent, &mut self.state, action);
             return;
         }
-        let Some(job) = &mut self.job else {
+        let Some(Busy { job, pickers }) = &mut self.busy else {
             return;
         };
         if let PickerAction::SendQueued(index) = action {
             // Sending a queued message now interrupts the running turn.
             if promote_queued(&mut self.state, index) {
-                job.questions.cancel_pending();
-                cancel_worker(job.thread, &job.cancellation, &mut self.state);
-                self.state.queue_paused = false;
+                job.cancel(&mut self.state.chat);
+                self.state.chat.queue_paused = false;
             }
         } else {
-            activate_picker_action_while_busy(
-                &mut self.state,
-                action,
-                &mut job.active_pickers,
-                &mut job.active_config,
-            );
+            activate_picker_action_while_busy(&mut self.state, action, pickers, &mut job.config);
         }
     }
 
     fn paste(&mut self, text: &str) {
-        if self.state.transcript.search_active() {
-            self.state.transcript.search_paste(text);
+        if self.state.chat.transcript.search_active() {
+            self.state.chat.transcript.search_paste(text);
             return;
         }
-        self.state.transcript.blur();
+        self.state.chat.transcript.blur();
         if text.is_empty() {
             self.paste_clipboard_image();
         } else {
             self.editor.paste(text);
         }
-        if self.job.is_none() {
+        if self.busy.is_none() {
             self.state.scroll_offset = 0;
         }
     }
@@ -691,8 +450,8 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
     /// Attaches the clipboard image, checked against the job's config
     /// snapshot while busy.
     fn paste_clipboard_image(&mut self) {
-        let config = match (&self.job, &self.agent) {
-            (Some(job), _) => &job.active_config,
+        let config = match (&self.busy, &self.agent) {
+            (Some(busy), _) => &busy.job.config,
             (None, Some(agent)) => agent.config(),
             (None, None) => return,
         };
@@ -700,25 +459,25 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
     }
 
     fn handle_key(&mut self, key: Key) -> Result<Flow, Error> {
-        if let Some(job) = &self.job
+        if let Some(Busy { job, .. }) = &self.busy
             && is_cancel_key(key)
-            && !self.state.transcript.search_active()
-            && !self.state.transcript.viewer_open()
+            && !self.state.chat.transcript.search_active()
+            && !self.state.chat.transcript.viewer_open()
         {
-            cancel_worker(job.thread, &job.cancellation, &mut self.state);
+            job.cancel(&mut self.state.chat);
             return Ok(Flow::Continue);
         }
         if navigation::handle_key(&mut self.state, &mut self.terminal, key)? {
             // Transcript search, focus, or the block viewer owns the key.
             return Ok(Flow::Continue);
         }
-        let busy = self.job.is_some();
+        let busy = self.busy.is_some();
         match key {
             Key::PageUp => scroll(&mut self.state, 10),
             Key::PageDown => scroll(&mut self.state, -10),
             Key::Ctrl('c') if !busy => {
                 self.editor.clear();
-                self.state.activity = "input cleared".into();
+                self.state.chat.activity = "input cleared".into();
             }
             Key::Ctrl('l') => self.terminal.invalidate(),
             Key::Ctrl('o') => toggle_tool_expansion(&mut self.state),
@@ -729,8 +488,8 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
             Key::Tab if !busy || self.editor.is_empty() => {
                 navigation::focus_transcript(&mut self.state);
             }
-            Key::Enter if !busy && self.state.continue_offered && self.editor.is_empty() => {
-                if let Some(agent) = self.agent.as_deref_mut()
+            Key::Enter if !busy && self.state.chat.continue_offered && self.editor.is_empty() => {
+                if let Some(agent) = self.agent.as_mut()
                     && let Some(job) = continue_turn(agent, &mut self.state)
                 {
                     self.start_job(job)?;
@@ -758,7 +517,7 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
     /// Routes a submission made while a job runs: steering, a command the
     /// table allows mid-turn, or the queue.
     fn submit_while_busy(&mut self, action: EditAction) -> Result<Flow, Error> {
-        let Some(job) = &mut self.job else {
+        let Some(Busy { job, pickers }) = &mut self.busy else {
             return Ok(Flow::Continue);
         };
         let input = match action {
@@ -769,23 +528,11 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
                     Some((Command::Reasoning | Command::Remote, _))
                 ) =>
             {
-                handle_steering_while_busy(
-                    input,
-                    &mut self.state,
-                    &self.editor,
-                    &job.steers,
-                    &job.active_config,
-                )?;
+                handle_steering_while_busy(input, &mut self.state, &self.editor, job);
                 return Ok(Flow::Continue);
             }
             EditAction::Submit(input) if !input.text.trim().starts_with('/') => {
-                handle_steering_while_busy(
-                    input,
-                    &mut self.state,
-                    &self.editor,
-                    &job.steers,
-                    &job.active_config,
-                )?;
+                handle_steering_while_busy(input, &mut self.state, &self.editor, job);
                 return Ok(Flow::Continue);
             }
             EditAction::Steer(input) | EditAction::Submit(input) | EditAction::Queue(input) => {
@@ -803,8 +550,8 @@ impl<'scope, 'env, R: Read> Controller<'scope, 'env, R> {
         handle_submission_while_busy(
             input,
             &mut self.state,
-            &job.active_pickers,
-            &mut job.active_config,
+            pickers,
+            &mut job.config,
             &job.background,
             &mut self.terminal,
         )?;

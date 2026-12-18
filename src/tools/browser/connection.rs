@@ -410,6 +410,8 @@ struct Spawned {
 fn browser_command(browser: &Path) -> io::Result<Command> {
     let mut command = crate::tools::exec::shell_command(
         r#"exec "$0" "$@" 3<&0 4>&1 </dev/null >/dev/null"#,
+        // Every path the browser gets is absolute, so any directory does.
+        Path::new("."),
         None,
     )?;
     command.arg(browser).arg("--remote-debugging-pipe");

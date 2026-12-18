@@ -26,11 +26,7 @@ pub(super) fn entry() -> ToolEntry {
     )
 }
 
-pub(super) fn inspect(args: &Value) -> ToolOutcome {
-    inspect_at(args, Path::new("."))
-}
-
-fn inspect_at(args: &Value, cwd: &Path) -> ToolOutcome {
+pub(super) fn inspect(args: &Value, cwd: &Path) -> ToolOutcome {
     let Some(object) = args.as_object() else {
         return ToolOutcome::error("Expected an object.");
     };
@@ -331,15 +327,15 @@ mod tests {
             ("staged_diff", "+staged"),
             ("unstaged_diff", "+unstaged"),
         ] {
-            let result = inspect_at(&json!({"operation": operation}), root);
+            let result = inspect(&json!({"operation": operation}), root);
             assert!(!result.is_error, "{}", result.content);
             assert!(result.content.contains(expected), "{}", result.content);
         }
         assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
         assert_eq!(fs::read_to_string(root.join("file")).unwrap(), "unstaged\n");
-        let filtered = inspect_at(&json!({"operation": "status", "path": "file"}), root);
+        let filtered = inspect(&json!({"operation": "status", "path": "file"}), root);
         assert!(!filtered.content.contains("new"));
-        let literal = inspect_at(&json!({"operation": "status", "path": ":(glob)*"}), root);
+        let literal = inspect(&json!({"operation": "status", "path": ":(glob)*"}), root);
         assert_eq!(literal.content, "No changes.");
     }
 
@@ -350,7 +346,7 @@ mod tests {
         git(root, &["init", "-q"]);
         fs::write(root.join("file"), "line of source text\n".repeat(20_000)).unwrap();
         git(root, &["add", "file"]);
-        let result = inspect_at(&json!({"operation": "staged_diff"}), root);
+        let result = inspect(&json!({"operation": "staged_diff"}), root);
         assert!(!result.is_error, "{}", result.content);
         assert!(result.content.len() < 66_000);
         assert!(result.content.contains("truncated"));
@@ -364,7 +360,7 @@ mod tests {
             json!({"operation": "status", "path": "../other"}),
             json!({"operation": "status", "path": "/tmp"}),
         ] {
-            assert!(inspect_at(&args, Path::new(".")).is_error);
+            assert!(inspect(&args, Path::new(".")).is_error);
         }
     }
 
@@ -390,7 +386,7 @@ mod tests {
             );
             let index = fs::read(root.join(".git/index")).unwrap();
             for operation in ["status", "unstaged_diff", "staged_diff"] {
-                let result = inspect_at(&json!({"operation": operation}), root);
+                let result = inspect(&json!({"operation": operation}), root);
                 assert!(result.is_error, "{}", result.content);
                 assert!(result.content.contains("clean or process filters"));
                 assert!(!root.join("ran-filter").exists());
@@ -423,7 +419,7 @@ mod tests {
             git(root, &["config", key, script.to_str().unwrap()]);
         }
         for operation in ["status", "unstaged_diff", "staged_diff"] {
-            let result = inspect_at(&json!({"operation": operation}), root);
+            let result = inspect(&json!({"operation": operation}), root);
             assert!(!result.is_error, "{}", result.content);
             assert!(!root.join("ran-hook").exists());
         }

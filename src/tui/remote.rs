@@ -28,7 +28,7 @@ use self::hub::{Hub, Outgoing};
 
 use super::ViewState;
 use super::terminal::Terminal;
-use super::transcript::Entry;
+use crate::chat::Entry;
 
 /// Size used until the controlling device reports its own.
 pub(super) const DEFAULT_SIZE: (u16, u16) = (48, 32);
@@ -123,8 +123,10 @@ impl Remote {
     /// can be told apart, and matches the page to the host's theme.
     /// Unchanged values are not resent.
     pub(super) fn update_page(&self, state: &ViewState) {
-        self.hub
-            .set_title(&session_title(&self.directory, state.transcript.entries()));
+        self.hub.set_title(&session_title(
+            &self.directory,
+            state.chat.transcript.entries(),
+        ));
         self.hub.set_light(super::theme::is_light());
     }
 
@@ -147,7 +149,7 @@ impl Remote {
     fn show_pairing_notice(&self, state: &mut ViewState, text: String) {
         self.hide_pairing_notice(state);
         state.notice(text.clone());
-        let index = state.transcript.entries().len() - 1;
+        let index = state.chat.transcript.entries().len() - 1;
         self.pairing_notice.replace(Some((index, text)));
     }
 
@@ -155,7 +157,7 @@ impl Remote {
         let Some((index, text)) = self.pairing_notice.take() else {
             return false;
         };
-        if state.transcript.hide_notice(index, &text) {
+        if state.chat.transcript.hide_notice(index, &text) {
             state.render_cache.invalidate();
         }
         true

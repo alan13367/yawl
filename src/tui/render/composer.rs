@@ -20,7 +20,7 @@ pub(super) fn busy_composer_hint(
     menu_hidden: bool,
     width: usize,
 ) -> Option<&'static str> {
-    if state.turn_started.is_none()
+    if state.chat.turn_started.is_none()
         || state.question.is_some()
         || state.picker.is_some()
         || !menu_hidden

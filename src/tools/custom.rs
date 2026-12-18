@@ -54,6 +54,16 @@ impl Scope {
             Scope::Project => "project",
         }
     }
+
+    /// `path` as messages name it: a project's manifest relative to the
+    /// project, a global one in full.
+    pub(super) fn shown<'a>(self, path: &'a Path, work_dir: &Path) -> std::path::Display<'a> {
+        match self {
+            Scope::Global => path,
+            Scope::Project => crate::paths::relative_to(path, work_dir),
+        }
+        .display()
+    }
 }
 
 /// On-disk manifest. Unknown fields are rejected so a misspelled key fails
@@ -224,7 +234,13 @@ pub(super) struct CustomTool {
 }
 
 impl CustomTool {
-    pub(super) fn run(&self, name: &str, args: &Value, session_id: &str) -> ToolOutcome {
+    pub(super) fn run(
+        &self,
+        name: &str,
+        args: &Value,
+        work_dir: &Path,
+        session_id: &str,
+    ) -> ToolOutcome {
         let values = match self.normalize(args) {
             Ok(values) => values,
             Err(error) => {
@@ -233,7 +249,7 @@ impl CustomTool {
         };
         let command = self.expand(&values);
         let input = Value::Object(values).to_string();
-        let mut process = match super::exec::shell_command(&command, None) {
+        let mut process = match super::exec::shell_command(&command, work_dir, None) {
             Ok(process) => process,
             Err(error) => return ToolOutcome::error(format!("failed to start {name}: {error}")),
         };
@@ -743,6 +759,7 @@ fn mentions_describe(path: &Path) -> bool {
 pub(super) fn scan_dir(
     directory: &Path,
     scope: Scope,
+    work_dir: &Path,
     trusted: bool,
     cache: &mut ManifestCache,
 ) -> (Vec<Arc<ToolEntry>>, Vec<String>) {
@@ -796,7 +813,7 @@ pub(super) fn scan_dir(
         };
         match result {
             Ok(entry) => entries.push(entry),
-            Err(reason) => warnings.push(format!("{}: {reason}", path.display())),
+            Err(reason) => warnings.push(format!("{}: {reason}", scope.shown(&path, work_dir))),
         }
     }
     if trusted {
@@ -818,7 +835,7 @@ pub(super) fn scan_dir(
                     "{}: executable tools now need a JSON manifest because Yawl no longer runs \
                      `--describe`; keep this one by adding {stem}.json with \"command\": \
                      \"$YAWL_TOOL_DIR/{file}\" (arguments still arrive as JSON on stdin)",
-                    path.display()
+                    scope.shown(&path, work_dir)
                 ));
             }
         }
@@ -908,6 +925,7 @@ pub(super) struct Toolsmith {
     global_dir: PathBuf,
     project_dir: PathBuf,
     home_dir: PathBuf,
+    work_dir: PathBuf,
     project_trusted: bool,
     web_browsing: bool,
     browser: bool,
@@ -921,6 +939,7 @@ impl Toolsmith {
             global_dir,
             project_dir,
             home_dir: config.home_dir.clone(),
+            work_dir: config.work_dir.clone(),
             project_trusted: config.project_skills_trusted(),
             web_browsing: config.web_browsing,
             browser: config.browser,
@@ -1013,15 +1032,19 @@ impl Toolsmith {
         let usage = signature(name, &manifest.params);
         build(name, manifest, scope, path.clone())?;
         let existed = path.is_file();
-        write_atomically(directory, &path, &text)
-            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+        write_atomically(directory, &path, &text).map_err(|error| {
+            format!(
+                "cannot write {}: {error}",
+                scope.shown(&path, &self.work_dir)
+            )
+        })?;
         self.authored.insert(path.clone(), text);
 
         let verb = if existed { "Updated" } else { "Created" };
         let mut report = format!(
             "{verb} {} tool `{name}` at {}.\nFrom your next step on, call {usage} instead of running its command through shell.\nIt persists across sessions; delete the file to remove it.",
             scope.label(),
-            path.display(),
+            scope.shown(&path, &self.work_dir),
         );
         let other = match scope {
             Scope::Global => Scope::Project,
@@ -1045,7 +1068,7 @@ impl Toolsmith {
     }
 
     fn project_denied(&self) -> bool {
-        let root = crate::trust::project_root(&crate::config::working_dir());
+        let root = crate::trust::project_root(&self.work_dir);
         matches!(
             crate::trust::load(&self.home_dir, &root),
             Ok(crate::trust::Decision::Denied)
@@ -1150,6 +1173,7 @@ mod tests {
         let outcome = tool.run(
             "probe",
             &json!({"text": hostile, "items": ["a b", 7], "loud": true}),
+            Path::new("."),
             "session",
         );
         assert!(!outcome.is_error, "{}", outcome.content);
@@ -1158,7 +1182,7 @@ mod tests {
             format!("<{hostile}>\n<a b>\n<7>\n<2>\n<--loud>\n")
         );
 
-        let quiet = tool.run("probe", &json!({"text": ""}), "session");
+        let quiet = tool.run("probe", &json!({"text": ""}), Path::new("."), "session");
         assert_eq!(quiet.content, "<>\n<2>\n");
     }
 
@@ -1178,6 +1202,7 @@ mod tests {
         let outcome = tool.run(
             "probe",
             &json!({"retries": "3", "paths": "src", "dry_run": "true"}),
+            Path::new("."),
             "session",
         );
         assert!(!outcome.is_error, "{}", outcome.content);
@@ -1202,7 +1227,7 @@ mod tests {
             ),
             (json!(["positional"]), "arguments must be a JSON object"),
         ] {
-            let outcome = tool.run("probe", &args, "session");
+            let outcome = tool.run("probe", &args, Path::new("."), "session");
             assert!(outcome.is_error);
             assert!(outcome.content.contains(expected), "{}", outcome.content);
             assert!(
@@ -1229,11 +1254,11 @@ mod tests {
             (json!(1), "1"),
             (json!("2.5"), "2.5"),
         ] {
-            let outcome = tool.run("probe", &json!({"ratio": ratio}), "session");
+            let outcome = tool.run("probe", &json!({"ratio": ratio}), Path::new("."), "session");
             assert!(!outcome.is_error, "{ratio}: {}", outcome.content);
             assert_eq!(outcome.content, expected, "{ratio}");
         }
-        let outcome = tool.run("probe", &json!({"ratio": "3"}), "session");
+        let outcome = tool.run("probe", &json!({"ratio": "3"}), Path::new("."), "session");
         assert!(
             outcome.content.contains("must be one of 1, 2.5"),
             "{}",
@@ -1323,7 +1348,7 @@ mod tests {
         let ToolImpl::Custom(tool) = entry.imp else {
             panic!("custom tool expected");
         };
-        let outcome = tool.run("probe", &json!({}), "session");
+        let outcome = tool.run("probe", &json!({}), Path::new("."), "session");
         assert_eq!(outcome.content, "helped");
     }
 
@@ -1406,7 +1431,7 @@ mod tests {
             "command": "printf '%s' '{{.State.Status}}' && printf ' {{ }}'"
         }))
         .expect("go templates are not placeholders");
-        let outcome = tool.run("probe", &json!({}), "session");
+        let outcome = tool.run("probe", &json!({}), Path::new("."), "session");
         assert_eq!(outcome.content, "{{.State.Status}} {{ }}");
     }
 
@@ -1438,14 +1463,14 @@ mod tests {
         }
         let mut cache = ManifestCache::default();
 
-        let (first, warnings) = scan_dir(&directory, Scope::Global, true, &mut cache);
+        let (first, warnings) = scan_dir(&directory, Scope::Global, &directory, true, &mut cache);
         assert_eq!(first.len(), 1);
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(warnings[0].contains("broken.json: invalid manifest: missing field `description`"));
         assert!(warnings[1].contains("legacy: executable tools now need a JSON manifest"));
         assert!(warnings[1].contains("legacy.json"));
 
-        let (second, _) = scan_dir(&directory, Scope::Global, true, &mut cache);
+        let (second, _) = scan_dir(&directory, Scope::Global, &directory, true, &mut cache);
         assert!(Arc::ptr_eq(&first[0], &second[0]));
 
         std::fs::write(
@@ -1453,11 +1478,11 @@ mod tests {
             r#"{"description": "better", "command": "\"$YAWL_TOOL_DIR/helper\""}"#,
         )
         .expect("rewrite manifest");
-        let (third, _) = scan_dir(&directory, Scope::Global, true, &mut cache);
+        let (third, _) = scan_dir(&directory, Scope::Global, &directory, true, &mut cache);
         assert_eq!(third[0].spec.description, "better");
 
         std::fs::remove_dir_all(&directory).expect("remove tools");
-        let (gone, warnings) = scan_dir(&directory, Scope::Global, true, &mut cache);
+        let (gone, warnings) = scan_dir(&directory, Scope::Global, &directory, true, &mut cache);
         assert!(gone.is_empty() && warnings.is_empty());
         assert!(cache.entries.is_empty());
     }
@@ -1626,7 +1651,7 @@ mod tests {
     fn denied_projects_refuse_project_tools() {
         let root = TempRoot::new("denied");
         let config = root.config();
-        let project = crate::trust::project_root(&crate::config::working_dir());
+        let project = crate::trust::project_root(&config.work_dir);
         crate::trust::store(&config.home_dir, &project, false).expect("deny trust");
         let mut cache = CatalogCache::default();
         let registry = main_registry(&config, &mut cache);

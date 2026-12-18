@@ -62,6 +62,7 @@ fn shell_submissions_start_a_shell_job() {
     assert_eq!(editor.text(), "!");
     assert!(
         state
+            .chat
             .transcript
             .entries()
             .iter()
@@ -152,7 +153,7 @@ fn direct_web_settings_apply_and_validate() {
     assert_eq!(agent.config().web_fetch_max_chars, 12_345);
     assert_eq!(agent.config().brave_api_key.as_deref(), Some("test-secret"));
     assert!(
-        state.transcript.entries().is_empty(),
+        state.chat.transcript.entries().is_empty(),
         "successful configuration changes should not add system notices"
     );
     assert!(!settings(
@@ -244,7 +245,10 @@ fn status_bar_editor_discards_drafts_and_saves_once() {
 #[test]
 fn queue_editor_removes_a_selected_message_and_keeps_the_rest() {
     let mut state = ViewState {
-        queued_inputs: ["first".into(), "second".into()].into(),
+        chat: Chat {
+            queued_inputs: ["first".into(), "second".into()].into(),
+            ..Chat::test_default()
+        },
         ..ViewState::test_default()
     };
     open_queue_picker(&mut state);
@@ -255,13 +259,13 @@ fn queue_editor_removes_a_selected_message_and_keeps_the_rest() {
 
     assert!(remaining.is_none());
     assert_eq!(
-        state.queued_inputs,
+        state.chat.queued_inputs,
         std::collections::VecDeque::from(["second".into()])
     );
     assert!(state.picker.is_some());
-    assert_eq!(state.activity, "removed queued message 1");
+    assert_eq!(state.chat.activity, "removed queued message 1");
 
-    state.queued_inputs.push_back("third".into());
+    state.chat.queued_inputs.push_back("third".into());
     open_queue_picker(&mut state);
     assert!(take_picker_action(&mut state, &mut editor, Key::Char('e')).is_none());
     assert_eq!(editor.text(), "second");
@@ -270,13 +274,13 @@ fn queue_editor_removes_a_selected_message_and_keeps_the_rest() {
     let action = take_picker_action(&mut state, &mut editor, Key::Enter)
         .expect("saving a queue edit returns an action");
     assert!(handle_queue_picker_action(&mut state, action).is_none());
-    assert_eq!(state.queued_inputs[0].text, "edited second");
+    assert_eq!(state.chat.queued_inputs[0].text, "edited second");
 
     let action = take_picker_action(&mut state, &mut editor, Key::Char('J'))
         .expect("queue reorder returns an action");
     assert!(handle_queue_picker_action(&mut state, action).is_none());
     assert_eq!(
-        state.queued_inputs,
+        state.chat.queued_inputs,
         std::collections::VecDeque::from(["third".into(), "edited second".into()])
     );
 
@@ -285,13 +289,13 @@ fn queue_editor_removes_a_selected_message_and_keeps_the_rest() {
     let PickerAction::SendQueued(index) = send else {
         panic!("queue Enter should request immediate delivery");
     };
-    state.queue_paused = true;
+    state.chat.queue_paused = true;
     assert!(super::commands::promote_queued(&mut state, index));
-    assert!(!state.queue_paused);
-    assert_eq!(state.queued_inputs[0].text, "edited second");
+    assert!(!state.chat.queue_paused);
+    assert_eq!(state.chat.queued_inputs[0].text, "edited second");
 
-    state.queued_inputs.clear();
-    editor.insert_image(super::clipboard::StagedImage {
+    state.chat.queued_inputs.clear();
+    editor.insert_image(crate::chat::StagedImage {
         id: 1,
         path: "/unused/image.png".into(),
         media_type: "image/png".into(),
@@ -299,7 +303,7 @@ fn queue_editor_removes_a_selected_message_and_keeps_the_rest() {
     let EditAction::Queue(input) = editor.queue() else {
         panic!("expected queued image");
     };
-    state.queued_inputs.push_back(input);
+    state.chat.queued_inputs.push_back(input);
     open_queue_picker(&mut state);
     assert!(take_picker_action(&mut state, &mut editor, Key::Char('e')).is_none());
     editor.handle_key(Key::Home);
@@ -307,8 +311,8 @@ fn queue_editor_removes_a_selected_message_and_keeps_the_rest() {
     let action = take_picker_action(&mut state, &mut editor, Key::Enter)
         .expect("saving a queue edit returns an action");
     assert!(handle_queue_picker_action(&mut state, action).is_none());
-    assert_eq!(state.queued_inputs[0].text, "caption [Image #1]");
-    assert!(state.queued_inputs[0].has_images());
+    assert_eq!(state.chat.queued_inputs[0].text, "caption [Image #1]");
+    assert!(state.chat.queued_inputs[0].has_images());
 
     assert!(take_picker_action(&mut state, &mut editor, Key::Char('e')).is_none());
     editor.handle_key(Key::End);
@@ -317,8 +321,8 @@ fn queue_editor_removes_a_selected_message_and_keeps_the_rest() {
     let action = take_picker_action(&mut state, &mut editor, Key::Enter)
         .expect("saving a queue edit returns an action");
     assert!(handle_queue_picker_action(&mut state, action).is_none());
-    assert_eq!(state.queued_inputs[0].text, "caption [Image #1]");
-    assert!(!state.queued_inputs[0].has_images());
+    assert_eq!(state.chat.queued_inputs[0].text, "caption [Image #1]");
+    assert!(!state.chat.queued_inputs[0].has_images());
 
     let long = "queued paste ".repeat(40);
     assert!(take_picker_action(&mut state, &mut editor, Key::Char('e')).is_none());
@@ -327,7 +331,7 @@ fn queue_editor_removes_a_selected_message_and_keeps_the_rest() {
         .expect("saving a queue edit returns an action");
     assert!(handle_queue_picker_action(&mut state, action).is_none());
     assert_eq!(
-        state.queued_inputs[0].text,
+        state.chat.queued_inputs[0].text,
         format!("caption [Image #1]{long}"),
         "queue edits expand long pastes like other queued messages"
     );
@@ -385,7 +389,7 @@ fn resume_picker_is_scoped_but_explicit_ids_search_other_projects() {
     assert_eq!(agent.session_id(), "other-session");
     // The other log never switched, so its header model is restored.
     assert_eq!(agent.model(), "claude");
-    assert_eq!(state.model, "claude");
+    assert_eq!(state.chat.model, "claude");
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -489,6 +493,7 @@ fn resume_picker_deletes_the_selected_session() {
     assert!(picker.items[0].description.contains(&keep_id));
     assert!(
         state
+            .chat
             .transcript
             .entries()
             .iter()
@@ -597,7 +602,7 @@ fn show_diff_explains_when_nothing_was_tracked() {
     show_diff(&agent, &mut state);
 
     assert!(
-        state.transcript.entries().iter().any(|entry| matches!(
+        state.chat.transcript.entries().iter().any(|entry| matches!(
             entry,
             Entry::Notice(text) if text.contains("No file changes recorded")
         )),
@@ -657,6 +662,7 @@ fn show_diff_renders_modified_created_and_deleted_files_from_disk() {
     super::commands::show_diff_files(&mut state, &work, &files);
 
     let diffs: Vec<(&String, String)> = state
+        .chat
         .transcript
         .entries()
         .iter()
@@ -699,7 +705,7 @@ fn show_diff_renders_modified_created_and_deleted_files_from_disk() {
     assert!(created_text.contains("+ new content"), "{created_text}");
 
     assert!(
-        state.transcript.entries().iter().any(|entry| matches!(
+        state.chat.transcript.entries().iter().any(|entry| matches!(
             entry,
             Entry::Notice(text) if text.contains("binary.bin")
         )),
@@ -747,7 +753,7 @@ fn reasoning_command_shows_model_levels_and_sets_them_directly() {
     state.picker = None;
     reasoning(&mut agent, "High", &mut state);
     assert_eq!(agent.config().reasoning_effort.as_deref(), Some("high"));
-    assert_eq!(state.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(state.chat.reasoning_effort.as_deref(), Some("high"));
 
     reasoning(&mut agent, "max", &mut state);
     assert_eq!(
@@ -757,6 +763,7 @@ fn reasoning_command_shows_model_levels_and_sets_them_directly() {
     );
     assert!(
         state
+            .chat
             .transcript
             .entries()
             .iter()
@@ -765,7 +772,7 @@ fn reasoning_command_shows_model_levels_and_sets_them_directly() {
 
     reasoning(&mut agent, "default", &mut state);
     assert!(agent.config().reasoning_effort.is_none());
-    assert!(state.reasoning_effort.is_none());
+    assert!(state.chat.reasoning_effort.is_none());
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -787,7 +794,7 @@ fn reasoning_status_only_shows_an_effort_supported_by_the_active_model() {
     let mut agent = Agent::new(config, "claude".into(), session);
     let mut state = ViewState::from_agent(&agent);
 
-    assert!(state.reasoning_effort.is_none());
+    assert!(state.chat.reasoning_effort.is_none());
     assert_eq!(agent.config().reasoning_effort.as_deref(), Some("high"));
 
     activate_picker_action(
@@ -795,14 +802,14 @@ fn reasoning_status_only_shows_an_effort_supported_by_the_active_model() {
         &mut state,
         PickerAction::SwitchModel("openai-codex:gpt-5.4".into()),
     );
-    assert_eq!(state.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(state.chat.reasoning_effort.as_deref(), Some("high"));
 
     activate_picker_action(
         &mut agent,
         &mut state,
         PickerAction::SwitchModel("claude".into()),
     );
-    assert!(state.reasoning_effort.is_none());
+    assert!(state.chat.reasoning_effort.is_none());
     assert_eq!(agent.config().reasoning_effort.as_deref(), Some("high"));
 
     let _ = std::fs::remove_dir_all(&root);
@@ -830,6 +837,7 @@ fn reasoning_command_reports_models_without_levels() {
     assert!(agent.config().reasoning_effort.is_none());
     assert!(
         state
+            .chat
             .transcript
             .entries()
             .iter()
@@ -922,7 +930,7 @@ fn new_then_resume_does_not_reuse_submitted_image_numbers() {
     let mut session = crate::session::Session::create(&dirs.project, &cwd, "claude").unwrap();
     let session_id = session.id.clone();
     let mut editor = Editor::default();
-    editor.insert_image(super::clipboard::StagedImage {
+    editor.insert_image(crate::chat::StagedImage {
         id: editor.next_image_id(),
         path: root.join("first.png"),
         media_type: "image/png".into(),
@@ -1024,7 +1032,7 @@ fn model_selection_follows_up_with_only_the_models_supported_reasoning_levels() 
                 state.picker = None;
                 activate_picker_action(&mut agent, &mut state, action);
                 assert_eq!(agent.config().reasoning_effort.as_deref(), Some("ultra"));
-                assert_eq!(state.reasoning_effort.as_deref(), Some("ultra"));
+                assert_eq!(state.chat.reasoning_effort.as_deref(), Some("ultra"));
             }
             std::fs::remove_dir_all(root).unwrap();
         }
@@ -1135,6 +1143,7 @@ fn tools_listing_separates_custom_tools_and_explains_skipped_manifests() {
     super::commands::show_tools(&mut agent, &mut state);
 
     let text = state
+        .chat
         .transcript
         .entries()
         .iter()
@@ -1182,6 +1191,7 @@ fn agent_with_plan(root: &std::path::Path, ready: bool) -> Agent {
 
 fn last_notice(state: &ViewState) -> String {
     state
+        .chat
         .transcript
         .entries()
         .iter()
@@ -1307,7 +1317,7 @@ fn plan_implement_and_revise_wait_for_a_busy_turn() {
     assert!(last_notice(&state).contains("/plan implement"));
     super::commands::plan_while_busy("revise tighten it", &mut state);
     assert!(last_notice(&state).contains("before changing the plan"));
-    state.active_plan = Some("# Plan".into());
+    state.chat.active_plan = Some("# Plan".into());
     super::commands::plan_while_busy("revise tighten it", &mut state);
     assert!(last_notice(&state).contains("/plan revise TEXT"));
     super::commands::plan_while_busy("something new", &mut state);

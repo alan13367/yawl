@@ -161,6 +161,7 @@ impl Conversation {
         });
         let run = crate::tools::verify::run(
             &command,
+            &self.config.work_dir,
             &self.config.home_dir.join("artifacts/tool-output"),
         );
         sink(TurnEvent::ToolEnd {

@@ -10,8 +10,7 @@ const DIFF_MAX_BYTES: usize = 1024 * 1024;
 /// Renders `/diff`: one diff card per file the file tools touched this
 /// session, comparing the oldest `/undo` pre-image with the current contents.
 pub(in crate::tui) fn show_diff(agent: &Agent, state: &mut ViewState) {
-    let work_tree = crate::config::working_dir();
-    show_diff_files(state, &work_tree, &agent.touched_files());
+    show_diff_files(state, &agent.config().work_dir, &agent.touched_files());
 }
 
 /// Renders diff cards for explicit touched-file records. Split from
@@ -61,8 +60,9 @@ pub(in crate::tui) fn show_diff_files(
             continue;
         }
         state
+            .chat
             .transcript
-            .push_diff(display, super::super::tool_view::edit_diff(&old, &new));
+            .push_diff(display, crate::chat::edit_diff(&old, &new));
         shown += 1;
     }
     if shown == 0 && skipped.is_empty() {

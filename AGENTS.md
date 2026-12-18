@@ -19,6 +19,10 @@ Never spawn subagents if not explicitly requested by the user.
 - `src/agent/conversation.rs`, `events.rs`: conversation state over a session (a file for the main agent, memory-only for subagents), session switching, undo, and streamed turn events
 - `src/agent/conversation/turn.rs`, `conversation/step.rs`: the turn lifecycle (`TurnRequest`, preamble, per-step preparation, provider request with retries, tool execution, compaction) and one model step (`classify` plus one handler per step kind)
 - `src/agent/conversation/goal.rs`, `conversation/plan.rs`, `conversation/steer.rs`, `conversation/recovery.rs`, `conversation/context.rs`, `conversation/verify.rs`: goal and planning helpers, live steering, undo and tool-result recovery, context estimates, and the `verify_command` check at the end of a turn
+- `src/chat.rs`: `Chat`, what a live session looks like right now (transcript, queue, steers, goal and plan, usage), with nothing about the terminal in it. Interactive front ends build on this module
+- `src/chat/job.rs`: `RunningJob` runs a turn, `/compact`, a subagent follow-up, a browser download, or a `!` command on a worker thread that owns the `Agent`, so code that runs meanwhile cannot reach the agent. It steers and cancels the job, and settling returns the agent with what the front end should do next. Dropping it stops the job
+- `src/chat/transcript.rs`, `chat/update.rs`, `chat/search.rs`, `chat/diff.rs`, `chat/submission.rs`: transcript reduction from replayed messages and live events, turn events as owned updates, background transcript search, edit-diff calculation with context elision, and submitted messages with their staged images
+- `src/chat/shell.rs`: `!` commands on the worker thread: runs the command through `tools/user_command.rs`, decodes each output stream into the live transcript entry, records the run, and decides whether the model replies
 - `src/prompt.rs`: compact system prompt, skill catalog, and `AGENTS.md` instruction injection
 - `src/provider/mod.rs`: stable provider facade and re-exports
 - `src/provider/types.rs`, `streaming.rs`, `resolution.rs`, `http.rs`: provider-neutral protocol, retries, provider selection, and SSE/HTTP support
@@ -28,7 +32,7 @@ Never spawn subagents if not explicitly requested by the user.
 - `src/config.rs`: effective `Config` facade and stable re-exports
 - `src/config/types.rs`, `schema.rs`, `loading.rs`, `storage.rs`, `change.rs`: runtime types, on-disk schema, merge logic, JSON storage, and validated mutations
 - `src/tui/mod.rs`: `tui::run` facade and idle submission handling, which returns the job to start
-- `src/tui/controller.rs`: the single event loop. It lends `&mut Agent` to a scoped worker thread for each job (turn, `/compact`, subagent follow-up) and takes it back on completion, so busy-mode code cannot reach the agent
+- `src/tui/controller.rs`: the single event loop. It hands the `Agent` to a `chat::RunningJob` for each job and takes it back when the job settles
 - `src/tui/commands.rs`, `picker.rs`: slash-command and picker facades with dispatch and shared models
 - `src/tui/commands/table.rs`: every slash command defined once: names, `/help` and completion text, and whether it runs while busy
 - `src/tui/commands/settings.rs`, `commands/copy.rs`: settings parsing/application plus usage summaries, and transcript-to-clipboard formatting
@@ -36,7 +40,7 @@ Never spawn subagents if not explicitly requested by the user.
 - `src/tui/picker/settings.rs`, `picker/status_bar.rs`: settings/color/provider picker construction and status-bar editor construction
 - `src/tui/picker/models.rs`, `picker/render.rs`, `picker/field.rs`: model and reasoning pickers with background Codex catalog refresh, picker rendering, and single-line picker fields
 - `src/tui/completion.rs`, `files.rs`, `state.rs`: completion, file mentions, and view state
-- `src/tui/worker.rs`: busy-mode input: steering, mid-turn commands and picker actions against the config snapshot, pending questions, and cancellation
+- `src/tui/worker.rs`: busy-mode input: steering, mid-turn commands and picker actions against the config snapshot, and pending questions
 - `src/tui/render.rs`: frame-composition facade and coordinator
 - `src/tui/render/cache.rs`: rendered-entry reuse, invalidation, row indexing, and cached image lookup
 - `src/tui/render/entries.rs`: individual transcript entry rendering, image preview layout, and user/queued/steer panels
@@ -45,16 +49,15 @@ Never spawn subagents if not explicitly requested by the user.
 - `src/tui/render/welcome.rs`, `render/questions.rs`: welcome animation with project details, and question composer
 - `src/tui/render/activity.rs`: compact background-terminal and subagent activity strips above the composer
 - `src/tui/render/composer.rs`, `render/scroll.rs`: composer borders, mode labels, key hints, and plan handoff choices; transcript scroll bar and the scroll-to-bottom pill
-- `src/tui/terminal.rs`, `events.rs`, `input.rs`, `transcript.rs`: terminal lifecycle, input decoding/editing, and transcript reduction. `terminal/windows.rs` copies text through the Win32 clipboard
+- `src/tui/terminal.rs`, `events.rs`, `input.rs`: terminal lifecycle and input decoding/editing. `terminal/windows.rs` copies text through the Win32 clipboard
 - `src/tui/markdown.rs`, `highlight.rs`, `status_bar.rs`: sanitized Markdown, syntax highlighting, and configurable status rendering
 - `src/tui/theme.rs`: dark and light palettes for fixed interface colors, terminal background detection, and accent darkening on light backgrounds
 - `src/tui/tool_view.rs`: generic tool-card rendering facade
-- `src/tui/tool_view/calls.rs`, `tool_view/card.rs`, `tool_view/diff.rs`: per-tool call headers and result summaries, card painting and wrapping, and edit-diff calculation with context elision
+- `src/tui/tool_view/calls.rs`, `tool_view/card.rs`: per-tool call headers and result summaries, and card painting and wrapping
 - `src/tui/git.rs`: Git dashboard entry points, shared state and geometry, and refresh coordination
 - `src/tui/git/repository.rs`, `git/jobs.rs`, `git/operations.rs`: Git subprocess execution and data loading, cancellable workers, UI result merging, and blocking repository actions
 - `src/tui/git/input.rs`, `git/init.rs`, `git/render.rs`, `git/diff.rs`: dashboard input and commit editing, repository initialization, panel rendering, and diff wrapping/highlighting
 - `src/tui/processes.rs`, `subagents.rs`, `connection.rs`, `dashboard.rs`: background-process and subagent dashboards, the provider connection flow shared by `/connect` and first-run setup (it shows screens through `ConnectView`), and shared dashboard layout
-- `src/tui/shell.rs`: `!` shell mode on the worker thread: runs the composer's command through `tools/user_command.rs`, decodes each output stream into the live transcript entry, records the run, and decides whether the model replies
 - `src/tui/setup.rs`: screens shown before a session starts, provider setup and the project trust question, as pickers behind a `Surface`. `setup/screen.rs` draws them full screen under the wordmark; `setup/lines.rs` asks numbered prompts on stderr for piped input
 - `src/tui/remote.rs`: `/remote` command, merged host/remote input reader, and host lock screen
 - `src/tui/remote/hub.rs`, `remote/server.rs`, `remote/http.rs`, `remote/address.rs`, `remote/qr.rs`: shared session state and input wake-ups between UI and server threads, pairing and SSE/POST routes, minimal keep-alive HTTP/1.1, Tailscale address discovery with pairing secrets, and the QR encoder for the pairing link. `remote/index.html` is the embedded page for phones and computers
@@ -129,6 +132,8 @@ Run `cargo fmt --all` after editing Rust. After making code changes, run `cargo 
 - Send untrusted text to the terminal through `crate::text`, and run child processes through `tools::exec::run`. Background shells and the `browser` tool, which talk to a live child, start it in a `background::Group` instead. Build shell invocations with `tools::exec::shell_command`, build every ureq agent with `provider::cancellable_agent`, and canonicalize paths with `crate::paths::canonicalize`.
 - Keep OS-specific code in private `unix.rs` and `windows.rs` children selected with `#[cfg(unix)]` and `#[cfg(windows)]`, or in small paired functions, and keep the logic they share testable on every platform. Gate tests that need POSIX behavior with `#[cfg(unix)]`. Windows code must at least type-check for `x86_64-pc-windows-msvc`.
 - Define slash commands only in `tui/commands/table.rs`.
+- Take the project directory from `Config::work_dir`, or a directory passed down from it. Only startup and the terminal front end may read the process's own directory: one process can serve several projects.
+- Keep `src/chat` free of terminal code. Logic every interactive front end needs belongs there; layout, keys, menus, and the bell belong in `src/tui`.
 - Advertise `web_search` and `web_fetch` in the system prompt only when the current registry actually contains those builtins, not merely when `web_browsing` is enabled in config.
 - Keep machine-readable output stable: add JSON fields rather than renaming or removing them, print it through `crate::text::json_line`, and keep `skill_export/SKILL.md` in step with the CLI (its tests check every flag it names against `--help`).
 - Update `README.md` when changing CLI behavior, configuration, slash commands, or the custom-tool manifest contract. Update this file when the module layout above changes.

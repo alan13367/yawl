@@ -136,14 +136,15 @@ impl TestAgent {
         let root = crate::test_support::unique_temp_dir(&format!("agent-{name}"));
         let home_dir = root.join("home");
         let project_dir = root.join("project");
+        let cwd = root.join("cwd");
         let config = Config {
             model: Some("test".into()),
             auto_compact: false,
             home_dir: home_dir.clone(),
+            work_dir: cwd.clone(),
             project_dir,
             ..Config::test_default()
         };
-        let cwd = root.join("cwd");
         let _ = std::fs::create_dir_all(&cwd);
         let dirs = config.session_dirs(&cwd);
         let session =
@@ -151,7 +152,7 @@ impl TestAgent {
         Self {
             root,
             sessions_dir: dirs.project,
-            agent: Conversation::persistent(config, "test".into(), session, cwd),
+            agent: Conversation::persistent(config, "test".into(), session),
         }
     }
 }
@@ -1799,12 +1800,7 @@ fn steering_while_the_goal_completes_hands_the_steer_back_for_the_next_turn() {
 
 fn reopen_test_agent(test: &mut TestAgent) {
     let session = Session::open(&test.sessions_dir, test.agent.session_id()).unwrap();
-    test.agent = Conversation::persistent(
-        test.agent.config.clone(),
-        "test".into(),
-        session,
-        test.root.join("cwd"),
-    );
+    test.agent = Conversation::persistent(test.agent.config.clone(), "test".into(), session);
 }
 
 fn two_checkpoint_turns(test: &mut TestAgent) -> PathBuf {
@@ -2054,22 +2050,9 @@ fn switched_models_are_recorded_and_adopted_on_resume() {
     drop(session);
 
     // `/resume` continues with that model rather than the configured one.
-    let cwd = crate::config::working_dir();
-    let dirs = test.agent.config.session_dirs(&cwd);
-    std::fs::create_dir_all(&dirs.project).unwrap();
-    // `/resume` searches every project directory, so move the log rather than
-    // duplicating it into a second one.
-    std::fs::rename(
-        test.sessions_dir.join(format!("{id}.jsonl")),
-        dirs.project.join(format!("{id}.jsonl")),
-    )
-    .unwrap();
-    let mut resumed = Conversation::persistent(
-        test.agent.config.clone(),
-        "test".into(),
-        Session::create(&dirs.project, &cwd, "test").unwrap(),
-        cwd.clone(),
-    );
+    let config = test.agent.config.clone();
+    let session = Session::create(&test.sessions_dir, &config.work_dir, "test").unwrap();
+    let mut resumed = Conversation::persistent(config, "test".into(), session);
     resumed.load_session(&id).unwrap();
     assert_eq!(resumed.model(), "other-model");
     assert_eq!(resumed.messages().len(), 1);
@@ -2079,12 +2062,7 @@ fn resume_with_reasoning(test: &TestAgent, id: &str, saved_default: Option<&str>
     let session = Session::open(&test.sessions_dir, id).unwrap();
     let mut config = test.agent.config().clone();
     config.reasoning_effort = saved_default.map(str::to_string);
-    Conversation::persistent(
-        config,
-        test.agent.model().to_string(),
-        session,
-        test.root.join("cwd"),
-    )
+    Conversation::persistent(config, test.agent.model().to_string(), session)
 }
 
 #[test]

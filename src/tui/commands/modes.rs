@@ -55,7 +55,7 @@ pub(in crate::tui) fn plan(agent: &mut Agent, argument: &str, state: &mut ViewSt
         "cancel" => {
             match agent.cancel_plan() {
                 Ok(true) => {
-                    state.sync_modes(agent);
+                    state.chat.sync_modes(agent);
                     state.notice("Plan canceled.");
                 }
                 Ok(false) => state.notice("No active plan."),
@@ -114,7 +114,7 @@ pub(in crate::tui) fn plan(agent: &mut Agent, argument: &str, state: &mut ViewSt
             let replaced = agent.active_plan().is_some();
             match agent.start_plan(argument.to_string().into()) {
                 Ok(warning) => {
-                    state.sync_modes(agent);
+                    state.chat.sync_modes(agent);
                     if let Some(warning) = warning {
                         state.notice(warning);
                     }
@@ -178,7 +178,7 @@ pub(in crate::tui) fn goal(agent: &mut Agent, argument: &str, state: &mut ViewSt
         "cancel" => {
             match agent.cancel_goal() {
                 Ok(true) => {
-                    state.sync_modes(agent);
+                    state.chat.sync_modes(agent);
                     state.notice("Goal canceled.");
                 }
                 Ok(false) => state.notice("No active goal."),
@@ -195,7 +195,7 @@ pub(in crate::tui) fn goal(agent: &mut Agent, argument: &str, state: &mut ViewSt
         }
         _ => match agent.start_goal(argument.to_string().into()) {
             Ok(warning) => {
-                state.sync_modes(agent);
+                state.chat.sync_modes(agent);
                 if let Some(warning) = warning {
                     state.notice(warning);
                 }
@@ -212,8 +212,8 @@ pub(in crate::tui) fn goal(agent: &mut Agent, argument: &str, state: &mut ViewSt
 pub(in crate::tui) fn goal_while_busy(argument: &str, state: &mut ViewState) {
     match subcommand(argument).as_str() {
         "" => {
-            if let Some(goal) = state.active_goal.as_deref() {
-                if state.goal_running {
+            if let Some(goal) = state.chat.active_goal.as_deref() {
+                if state.chat.goal_running {
                     state.notice(format!("Working on goal:\n{goal}"));
                 } else {
                     state.notice(format!(
@@ -225,7 +225,7 @@ pub(in crate::tui) fn goal_while_busy(argument: &str, state: &mut ViewState) {
             }
         }
         "cancel" => state.notice("Wait for the current turn to settle, then run /goal cancel."),
-        "resume" if state.goal_running => state.notice("A goal is already running."),
+        "resume" if state.chat.goal_running => state.notice("A goal is already running."),
         "resume" => state.notice("Wait for the current turn to settle, then run /goal resume."),
         _ => state.notice("Wait for the current turn to settle before replacing the goal."),
     }
@@ -234,9 +234,9 @@ pub(in crate::tui) fn goal_while_busy(argument: &str, state: &mut ViewState) {
 pub(in crate::tui) fn plan_while_busy(argument: &str, state: &mut ViewState) {
     match subcommand(argument).as_str() {
         "" => {
-            if state.plan_draft {
+            if state.chat.plan_draft {
                 state.notice("A planning workflow is currently running.");
-            } else if let Some(plan) = state.active_plan.as_deref() {
+            } else if let Some(plan) = state.chat.active_plan.as_deref() {
                 state.notice(format!("Active plan:\n\n{plan}"));
             } else {
                 state.notice("No active plan.");
@@ -246,7 +246,7 @@ pub(in crate::tui) fn plan_while_busy(argument: &str, state: &mut ViewState) {
             state.notice("Wait for the current turn to settle, then run /plan implement.")
         }
         _ if revision_text(argument).is_some()
-            && (state.active_plan.is_some() || state.plan_draft) =>
+            && (state.chat.active_plan.is_some() || state.chat.plan_draft) =>
         {
             state.notice("Wait for the current turn to settle, then run /plan revise TEXT.");
         }
@@ -256,7 +256,7 @@ pub(in crate::tui) fn plan_while_busy(argument: &str, state: &mut ViewState) {
 
 fn notice_goal_status(agent: &Agent, state: &mut ViewState, running: bool) {
     match agent.active_goal() {
-        Some(goal) if running || state.turn_started.is_some() => {
+        Some(goal) if running || state.chat.turn_started.is_some() => {
             state.notice(format!("Working on goal:\n{goal}"));
         }
         Some(goal) => state.notice(format!(

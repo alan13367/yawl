@@ -91,7 +91,7 @@ struct Source {
 /// adapter; production scans go through [`discover_cached`].
 #[cfg(test)]
 pub(crate) fn discover(config: &Config) -> (Vec<AgentPreset>, Vec<String>) {
-    load(&sources(config))
+    load(&sources(config), &config.work_dir)
 }
 
 /// Like [`discover`], reusing `cache` while the preset files are unchanged.
@@ -105,7 +105,7 @@ pub(crate) fn discover_cached(
     {
         return result.clone();
     }
-    let result = load(&fingerprint);
+    let result = load(&fingerprint, &config.work_dir);
     cache.fingerprint = Some(fingerprint);
     cache.result = Some(result.clone());
     cache.generation = cache.generation.saturating_add(1);
@@ -153,12 +153,18 @@ fn sources(config: &Config) -> Vec<Source> {
     sources
 }
 
-fn load(sources: &[Source]) -> (Vec<AgentPreset>, Vec<String>) {
+/// Warnings name project presets relative to `work_dir`.
+fn load(sources: &[Source], work_dir: &Path) -> (Vec<AgentPreset>, Vec<String>) {
     let mut presets = bundled();
     let mut warnings = Vec::new();
+    let shown = |path: &Path| {
+        crate::paths::relative_to(path, work_dir)
+            .display()
+            .to_string()
+    };
     for source in sources {
         if let Some(error) = &source.error {
-            warnings.push(format!("{}: {error}", source.dir.display()));
+            warnings.push(format!("{}: {error}", shown(&source.dir)));
             continue;
         }
         for (path, _, _) in &source.files {
@@ -177,9 +183,9 @@ fn load(sources: &[Source]) -> (Vec<AgentPreset>, Vec<String>) {
                 }
                 Ok(None) => warnings.push(format!(
                     "{}: preset name must be 1-64 ASCII letters, digits, '_' or '-'",
-                    path.display()
+                    shown(path)
                 )),
-                Err(reason) => warnings.push(format!("{}: {reason}", path.display())),
+                Err(reason) => warnings.push(format!("{}: {reason}", shown(path))),
             }
         }
     }

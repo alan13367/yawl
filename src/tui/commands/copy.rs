@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::provider::{Message, Role};
 
 use super::super::ViewState;
-use super::super::{state, terminal, transcript};
+use super::super::{state, terminal};
 
 pub(in crate::tui) fn last_assistant_reply<'a>(
     messages: &'a [Message],
@@ -40,18 +40,18 @@ pub(in crate::tui) fn format_copy_all(messages: &[Message], streaming: Option<&s
 }
 
 pub(in crate::tui) fn format_copy_all_from_transcript(
-    transcript: &transcript::Transcript,
+    transcript: &crate::chat::Transcript,
 ) -> String {
     let mut parts = Vec::new();
     for entry in transcript.entries() {
         match entry {
-            transcript::Entry::User(content) | transcript::Entry::Steer(content) => {
+            crate::chat::Entry::User(content) | crate::chat::Entry::Steer(content) => {
                 parts.push(CopyPart::User(content))
             }
-            transcript::Entry::Assistant(content) => {
+            crate::chat::Entry::Assistant(content) => {
                 parts.push(CopyPart::Assistant(content));
             }
-            transcript::Entry::SubagentResult {
+            crate::chat::Entry::SubagentResult {
                 id,
                 name,
                 status,
@@ -154,6 +154,7 @@ pub(in crate::tui) fn copy_last_reply(
     messages: &[Message],
 ) -> Result<(), Error> {
     let text = state
+        .chat
         .transcript
         .last_assistant_text()
         .map(str::to_string)
@@ -168,9 +169,16 @@ pub(in crate::tui) fn copy_all_messages(
     messages: &[Message],
 ) -> Result<(), Error> {
     let streaming = state
+        .chat
         .transcript
         .has_streaming_assistant()
-        .then(|| state.transcript.last_assistant_text().map(str::to_string))
+        .then(|| {
+            state
+                .chat
+                .transcript
+                .last_assistant_text()
+                .map(str::to_string)
+        })
         .flatten();
     let text = format_copy_all(messages, streaming.as_deref());
     copy_to_clipboard(terminal, state, &text)
@@ -180,6 +188,6 @@ pub(in crate::tui) fn copy_all_from_transcript(
     terminal: &mut terminal::Terminal,
     state: &mut ViewState,
 ) -> Result<(), Error> {
-    let text = format_copy_all_from_transcript(&state.transcript);
+    let text = format_copy_all_from_transcript(&state.chat.transcript);
     copy_to_clipboard(terminal, state, &text)
 }

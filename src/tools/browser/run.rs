@@ -6,7 +6,7 @@ use std::time::Instant;
 use serde_json::Value;
 
 use super::page::{Button, Error, Page};
-use super::steps::{Call, NewSize, Size, Step, target};
+use super::steps::{Call, NewSize, Size, Step};
 use super::{KeptPage, site};
 use crate::provider::ImageContent;
 use crate::tools::ToolOutcome;
@@ -20,13 +20,14 @@ pub(in crate::tools) fn execute(
     browser: Option<&Path>,
     kept: &KeptPage,
     args: &Value,
+    work_dir: &Path,
     supports_images: bool,
 ) -> ToolOutcome {
     let Some(browser) = browser else {
         return ToolOutcome::error("no Chromium browser is available");
     };
     // A mistake in the arguments leaves the open page alone.
-    let mut call = match Call::parse(args) {
+    let mut call = match Call::parse(args, work_dir) {
         Ok(call) => call,
         // Models take the page for open and leave out `open` when they retry.
         Err(error) if error.starts_with("nothing ran") && args["open"].is_string() => {
@@ -40,7 +41,7 @@ pub(in crate::tools) fn execute(
         && call.open.is_none()
         && let Some(Step::Open(open)) = call.steps.first()
     {
-        match target(open) {
+        match site::target(open, work_dir) {
             Ok(target) => call.open = Some(target),
             Err(error) => return ToolOutcome::error(error),
         }
@@ -64,6 +65,7 @@ pub(in crate::tools) fn execute(
     };
     let mut run = Run {
         page: &mut page,
+        work_dir,
         supports_images,
         report,
         images: Vec::new(),
@@ -118,6 +120,7 @@ fn reached(met: Option<String>) -> String {
 
 struct Run<'a> {
     page: &'a mut Page,
+    work_dir: &'a Path,
     supports_images: bool,
     report: Vec<String>,
     images: Vec<ImageContent>,
@@ -179,7 +182,7 @@ impl Run<'_> {
         let done = |()| "ok".to_string();
         match step {
             Step::Open(open) => {
-                let (url, site) = target(open).map_err(Error::Step)?;
+                let (url, site) = site::target(open, self.work_dir).map_err(Error::Step)?;
                 self.page.go(&url, site).map(done)
             }
             Step::Reload => self.page.reload().map(done),

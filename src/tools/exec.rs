@@ -46,19 +46,29 @@ const CAPTURE_TAIL_BYTES: usize = 32 * 1024;
 /// How tool descriptions name the shell invocation.
 pub(crate) const SHELL_INVOCATION: &str = if cfg!(windows) { "bash -c" } else { "sh -c" };
 
-/// The command that runs `script` in the shell: `sh -c` on Unix and Git for
+/// The command that runs `script` in `cwd` with the shell: `sh -c` on Unix and Git for
 /// Windows' `bash -c` on Windows. `path`, when given, replaces `PATH`.
 ///
 /// # Errors
 ///
-/// On Windows, fails with a message that says how to install Git for Windows
-/// when bash cannot be found, and when the script exceeds the Windows
-/// command-line limit.
+/// Fails when `cwd` is not a directory. On Windows, also fails with a message
+/// that says how to install Git for Windows when bash cannot be found, and
+/// when the script exceeds the Windows command-line limit.
 pub(crate) fn shell_command(
     script: &str,
+    cwd: &std::path::Path,
     path: Option<&std::ffi::OsStr>,
 ) -> std::io::Result<Command> {
-    platform::shell_command(script, path)
+    // The system's own error would read as if the shell were missing.
+    if !cwd.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("the working directory {} does not exist", cwd.display()),
+        ));
+    }
+    let mut command = platform::shell_command(script, path)?;
+    command.current_dir(cwd);
+    Ok(command)
 }
 
 /// A path in the form the shell expects: unchanged on Unix, with forward
@@ -320,7 +330,17 @@ mod tests {
 
     /// `sh -c script` on Unix, Git Bash on Windows.
     fn sh(script: &str) -> Command {
-        shell_command(script, None).expect("a shell is available")
+        shell_command(script, std::path::Path::new("."), None).expect("a shell is available")
+    }
+
+    #[test]
+    fn a_missing_working_directory_is_named() {
+        let missing = crate::test_support::unique_temp_dir("exec-missing");
+        let error = shell_command("true", &missing, None).expect_err("no such directory");
+        assert!(
+            error.to_string().contains(&missing.display().to_string()),
+            "{error}"
+        );
     }
 
     #[test]

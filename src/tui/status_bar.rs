@@ -236,14 +236,14 @@ fn render_item(state: &ViewState, item: &StatusBarItemConfig) -> Option<String> 
         StatusBarKind::Elapsed => render_elapsed(state, item),
         StatusBarKind::Queued => render_count(
             item,
-            state.queued_inputs.len(),
+            state.chat.queued_inputs.len(),
             "queued",
             "queue",
             LabelPosition::After,
         ),
         StatusBarKind::Steering => render_count(
             item,
-            state.pending_steers.len(),
+            state.chat.pending_steers.len(),
             "steering",
             "steering",
             LabelPosition::After,
@@ -271,10 +271,11 @@ fn render_item(state: &ViewState, item: &StatusBarItemConfig) -> Option<String> 
 fn render_model(state: &ViewState, item: &StatusBarItemConfig) -> String {
     let core = match item.format {
         StatusBarFormat::Compact => state
+            .chat
             .model
             .split_once(':')
-            .map_or(state.model.as_str(), |(_, model)| model),
-        StatusBarFormat::Current | StatusBarFormat::Detailed => &state.model,
+            .map_or(state.chat.model.as_str(), |(_, model)| model),
+        StatusBarFormat::Current | StatusBarFormat::Detailed => &state.chat.model,
     };
     let builtin = (item.format == StatusBarFormat::Detailed).then_some("model");
     labeled(item, builtin, LabelPosition::Before, core)
@@ -282,6 +283,7 @@ fn render_model(state: &ViewState, item: &StatusBarItemConfig) -> String {
 
 fn render_reasoning(state: &ViewState, item: &StatusBarItemConfig) -> Option<String> {
     let effort = state
+        .chat
         .reasoning_effort
         .as_deref()
         .filter(|value| !value.is_empty());
@@ -295,20 +297,21 @@ fn render_reasoning(state: &ViewState, item: &StatusBarItemConfig) -> Option<Str
 
 fn render_context(state: &ViewState, item: &StatusBarItemConfig) -> String {
     let percentage = state
+        .chat
         .context_tokens
         .saturating_mul(100)
-        .checked_div(state.context_window)
+        .checked_div(state.chat.context_window)
         .unwrap_or(0);
     let core = match item.format {
         StatusBarFormat::Compact => format!("{percentage}%"),
         StatusBarFormat::Current => format!(
             "{percentage}% / {}",
-            format_token_count(state.context_window)
+            format_token_count(state.chat.context_window)
         ),
         StatusBarFormat::Detailed => format!(
             "{} / {} ({percentage}%)",
-            format_token_count(state.context_tokens),
-            format_token_count(state.context_window)
+            format_token_count(state.chat.context_tokens),
+            format_token_count(state.chat.context_window)
         ),
     };
     let builtin = (item.format == StatusBarFormat::Detailed).then_some("context");
@@ -316,11 +319,13 @@ fn render_context(state: &ViewState, item: &StatusBarItemConfig) -> String {
 }
 
 fn render_cache(state: &ViewState, item: &StatusBarItemConfig) -> Option<String> {
-    if !state.usage.tokens.cache_details_reported && item.visibility == StatusBarVisibility::Auto {
+    if !state.chat.usage.tokens.cache_details_reported
+        && item.visibility == StatusBarVisibility::Auto
+    {
         return None;
     }
-    let core = if state.usage.tokens.cache_details_reported {
-        format!("{}%", state.usage.cache_hit_percent())
+    let core = if state.chat.usage.tokens.cache_details_reported {
+        format!("{}%", state.chat.usage.cache_hit_percent())
     } else {
         "n/a".into()
     };
@@ -333,7 +338,7 @@ fn render_cache(state: &ViewState, item: &StatusBarItemConfig) -> Option<String>
 }
 
 fn render_elapsed(state: &ViewState, item: &StatusBarItemConfig) -> Option<String> {
-    let elapsed = state.turn_started.map(|started| started.elapsed());
+    let elapsed = state.chat.turn_started.map(|started| started.elapsed());
     if elapsed.is_none() && item.visibility == StatusBarVisibility::Auto {
         return None;
     }
@@ -365,7 +370,7 @@ fn render_count(
 }
 
 fn render_goal(state: &ViewState, item: &StatusBarItemConfig) -> Option<String> {
-    let Some(goal) = state.active_goal.as_deref() else {
+    let Some(goal) = state.chat.active_goal.as_deref() else {
         return (item.visibility == StatusBarVisibility::Always).then(|| {
             match item.label.as_deref() {
                 None => "no goal".into(),
@@ -374,7 +379,7 @@ fn render_goal(state: &ViewState, item: &StatusBarItemConfig) -> Option<String> 
             }
         });
     };
-    let running = state.goal_running;
+    let running = state.chat.goal_running;
     if item.format == StatusBarFormat::Compact {
         let state_label = if running { "running" } else { "paused" };
         return Some(match item.label.as_deref() {

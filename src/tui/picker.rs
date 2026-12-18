@@ -41,7 +41,8 @@ use crate::config::{
 use super::ViewState;
 use super::connection::{ConnectEditField, ConnectStep};
 use super::events::Key;
-use super::input::{Editor, Submission};
+use super::input::Editor;
+use crate::chat::Submission;
 use crate::onboarding::provider::{
     ConnectionActivation, ConnectionPlan, CredentialChoice, ProviderId,
 };
@@ -672,7 +673,7 @@ fn row_shortcut(
     let selected = state.picker.as_ref()?.selected;
     let action = state.picker.as_ref()?.items.get(selected)?.action.clone();
     if let (Key::Char('e'), PickerAction::SendQueued(index)) = (key, &action) {
-        let initial = state.queued_inputs.get(*index)?.clone();
+        let initial = state.chat.queued_inputs.get(*index)?.clone();
         editor.clear();
         editor.restore_submission(initial);
         state.picker.as_mut()?.editing = Some(PickerEdit::Queued(*index));

@@ -5,11 +5,11 @@
 use std::time::Duration;
 
 use super::super::tool_view::{SubagentLabel, format_elapsed};
-use super::super::transcript::{Entry, Transcript};
 use super::super::{ViewState, markdown};
 use super::cache::{LineOwner, RenderSettings};
 use super::entries::{render_queued_panel, render_steer_panel};
 use super::{ImageSupport, SPINNER_FRAMES, foreground_color};
+use crate::chat::{Entry, Transcript};
 
 /// How long a live response may sit without a model delta before `Waiting…`
 /// returns. A server can buffer an entire tool call and emit nothing until
@@ -48,26 +48,26 @@ pub(in crate::tui) fn render_transcript_window(
         tail.push(loading);
         tail.push(String::new());
     }
-    for (index, input) in state.pending_steers.iter().enumerate() {
+    for (index, input) in state.chat.pending_steers.iter().enumerate() {
         tail.extend(render_steer_panel(&input.text, index + 1, width));
     }
-    for (index, input) in state.queued_inputs.iter().enumerate() {
+    for (index, input) in state.chat.queued_inputs.iter().enumerate() {
         tail.extend(render_queued_panel(&input.text, index + 1, width));
     }
 
-    let selected = state.transcript.selected_index();
-    let reveal = state.transcript.take_reveal_selected();
+    let selected = state.chat.transcript.selected_index();
+    let reveal = state.chat.transcript.take_reveal_selected();
     let labels = subagent_labels(state);
     let settings = RenderSettings {
         width,
         tools_expanded: state.tools_expanded,
-        hide_reasoning: state.hide_reasoning,
+        hide_reasoning: state.chat.hide_reasoning,
         image_support,
         accent_color: state.transcript_accent_color(),
     };
     let (cached_lines, selected_range) = {
         let slot = state.render_cache.get_or_render_slot(
-            &state.transcript,
+            &state.chat.transcript,
             settings,
             &labels,
             state.spinner_tick,
@@ -103,7 +103,7 @@ pub(in crate::tui) fn render_transcript_window(
     let start = end.saturating_sub(height);
 
     let slot = state.render_cache.get_or_render_slot(
-        &state.transcript,
+        &state.chat.transcript,
         settings,
         &labels,
         state.spinner_tick,
@@ -145,7 +145,7 @@ enum InFlight {
 }
 
 fn in_flight_content(state: &ViewState) -> InFlight {
-    let Some(last) = state.transcript.entries().last() else {
+    let Some(last) = state.chat.transcript.entries().last() else {
         return InFlight::Nothing;
     };
     match last {
@@ -156,7 +156,9 @@ fn in_flight_content(state: &ViewState) -> InFlight {
         | Entry::SubagentResult { .. } => InFlight::Nothing,
         Entry::Tool { running: true, .. } => InFlight::Animated,
         Entry::Tool { .. } => InFlight::Nothing,
-        Entry::Reasoning { content, .. } if state.hide_reasoning || content.trim().is_empty() => {
+        Entry::Reasoning { content, .. }
+            if state.chat.hide_reasoning || content.trim().is_empty() =>
+        {
             InFlight::Nothing
         }
         Entry::Reasoning { started, .. } if started.is_some() => InFlight::Animated,
@@ -192,13 +194,13 @@ pub(super) fn stalled_for(transcript: &Transcript) -> Option<Duration> {
 }
 
 pub(in crate::tui) fn render_loading_state(state: &ViewState, width: usize) -> Option<String> {
-    let label = loading_label(&state.activity)?;
-    let retrying = state.activity.starts_with("attempt");
-    let announces_step = state.activity.starts_with("preparing ")
+    let label = loading_label(&state.chat.activity)?;
+    let retrying = state.chat.activity.starts_with("attempt");
+    let announces_step = state.chat.activity.starts_with("preparing ")
         || retrying
-        || state.activity == "loading skill"
-        || state.activity == "compacting conversation";
-    let stalled = stalled_for(&state.transcript);
+        || state.chat.activity == "loading skill"
+        || state.chat.activity == "compacting conversation";
+    let stalled = stalled_for(&state.chat.transcript);
     let covered = match in_flight_content(state) {
         InFlight::Nothing => false,
         InFlight::Static => stalled.is_none(),

@@ -8,7 +8,7 @@ use crate::provider::{ImageContent, Message, ReasoningKind, Role};
 use super::search::TranscriptSearch;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Entry {
+pub(crate) enum Entry {
     User(String),
     Steer(String),
     Assistant(String),
@@ -37,7 +37,7 @@ pub(super) enum Entry {
     /// Ephemeral `/diff` output for one file. Never produced by replay.
     Diff {
         path: String,
-        lines: Vec<super::tool_view::ToolLine>,
+        lines: Vec<super::DiffLine>,
     },
     SubagentResult {
         id: String,
@@ -47,7 +47,7 @@ pub(super) enum Entry {
     },
 }
 
-pub(super) enum TranscriptEvent {
+pub(crate) enum TranscriptEvent {
     TextDelta(String),
     ReasoningDelta {
         kind: ReasoningKind,
@@ -79,7 +79,7 @@ struct LiveShell {
     output: String,
 }
 
-pub(super) struct Transcript {
+pub(crate) struct Transcript {
     entries: Vec<Entry>,
     streaming_entries_start: Option<usize>,
     streaming_assistant: Option<usize>,
@@ -102,7 +102,7 @@ pub(super) struct Transcript {
 }
 
 impl Transcript {
-    pub(super) fn from_messages(messages: &[Message]) -> Self {
+    pub(crate) fn from_messages(messages: &[Message]) -> Self {
         let mut entries = Vec::new();
         let mut pending_tools = VecDeque::new();
         let skipped_tool_ids = messages
@@ -229,49 +229,49 @@ impl Transcript {
         }
     }
 
-    pub(super) fn last_progress(&self) -> Option<Instant> {
+    pub(crate) fn last_progress(&self) -> Option<Instant> {
         self.last_progress
     }
 
     /// Restarts the quiet timer for a step that is not a transcript event,
     /// such as tool preparation, compaction, or cancellation.
-    pub(super) fn mark_progress(&mut self) {
+    pub(crate) fn mark_progress(&mut self) {
         self.last_progress = Some(Instant::now());
     }
 
     #[cfg(test)]
-    pub(super) fn set_last_progress(&mut self, at: Instant) {
+    pub(crate) fn set_last_progress(&mut self, at: Instant) {
         self.last_progress = Some(at);
     }
 
-    pub(super) fn entries(&self) -> &[Entry] {
+    pub(crate) fn entries(&self) -> &[Entry] {
         &self.entries
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    pub(super) fn entry(&self, index: usize) -> Option<&Entry> {
+    pub(crate) fn entry(&self, index: usize) -> Option<&Entry> {
         self.entries.get(index)
     }
 
-    pub(super) fn selected_index(&self) -> Option<usize> {
+    pub(crate) fn selected_index(&self) -> Option<usize> {
         self.selected.filter(|index| *index < self.entries.len())
     }
 
-    pub(super) fn selected_entry(&self) -> Option<&Entry> {
+    pub(crate) fn selected_entry(&self) -> Option<&Entry> {
         self.selected_index()
             .and_then(|index| self.entries.get(index))
     }
 
     /// An open search counts as focus so its selected match is marked, without
     /// touching `focused`: closing the search restores what it found.
-    pub(super) fn is_focused(&self) -> bool {
+    pub(crate) fn is_focused(&self) -> bool {
         self.focused || self.search.is_some()
     }
 
-    pub(super) fn focus(&mut self) {
+    pub(crate) fn focus(&mut self) {
         let Some(last) = self.visible_indices().last() else {
             return;
         };
@@ -292,11 +292,11 @@ impl Transcript {
             .map(|(index, _)| index)
     }
 
-    pub(super) fn blur(&mut self) {
+    pub(crate) fn blur(&mut self) {
         self.focused = false;
     }
 
-    pub(super) fn move_selection(&mut self, amount: isize) {
+    pub(crate) fn move_selection(&mut self, amount: isize) {
         let visible = self.visible_indices().collect::<Vec<_>>();
         let Some(&last) = visible.last() else {
             self.selected = None;
@@ -316,21 +316,21 @@ impl Transcript {
         self.reveal_selected = true;
     }
 
-    pub(super) fn set_selected_expanded(&mut self, expanded: bool) -> bool {
+    pub(crate) fn set_selected_expanded(&mut self, expanded: bool) -> bool {
         let Some(index) = self.selected_index() else {
             return false;
         };
         self.set_entry_expanded(index, expanded)
     }
 
-    pub(super) fn set_entry_expanded(&mut self, index: usize, expanded: bool) -> bool {
+    pub(crate) fn set_entry_expanded(&mut self, index: usize, expanded: bool) -> bool {
         if index >= self.entries.len() {
             return false;
         }
         self.expansion_overrides.insert(index, expanded) != Some(expanded)
     }
 
-    pub(super) fn toggle_entry_expanded(&mut self, index: usize, default: bool) -> bool {
+    pub(crate) fn toggle_entry_expanded(&mut self, index: usize, default: bool) -> bool {
         if index >= self.entries.len() {
             return false;
         }
@@ -338,28 +338,28 @@ impl Transcript {
         self.set_entry_expanded(index, !current)
     }
 
-    pub(super) fn select_entry(&mut self, index: usize) {
+    pub(crate) fn select_entry(&mut self, index: usize) {
         if index < self.entries.len() {
             self.selected = Some(index);
         }
     }
 
-    pub(super) fn entry_expanded(&self, index: usize, default: bool) -> bool {
+    pub(crate) fn entry_expanded(&self, index: usize, default: bool) -> bool {
         self.expansion_overrides
             .get(&index)
             .copied()
             .unwrap_or(default)
     }
 
-    pub(super) fn clear_expansion_overrides(&mut self) {
+    pub(crate) fn clear_expansion_overrides(&mut self) {
         self.expansion_overrides.clear();
     }
 
-    pub(super) fn viewer_open(&self) -> bool {
+    pub(crate) fn viewer_open(&self) -> bool {
         self.viewer_open
     }
 
-    pub(super) fn open_viewer(&mut self) {
+    pub(crate) fn open_viewer(&mut self) {
         if self
             .selected_entry()
             .is_some_and(|entry| !entry.is_hidden())
@@ -368,11 +368,11 @@ impl Transcript {
         }
     }
 
-    pub(super) fn close_viewer(&mut self) {
+    pub(crate) fn close_viewer(&mut self) {
         self.viewer_open = false;
     }
 
-    pub(super) fn open_search(&mut self) {
+    pub(crate) fn open_search(&mut self) {
         let corpus = self
             .entries
             .iter()
@@ -383,48 +383,48 @@ impl Transcript {
         self.viewer_open = false;
     }
 
-    pub(super) fn close_search(&mut self) {
+    pub(crate) fn close_search(&mut self) {
         self.search = None;
     }
 
-    pub(super) fn search_active(&self) -> bool {
+    pub(crate) fn search_active(&self) -> bool {
         self.search.is_some()
     }
 
-    pub(super) fn search_query(&self) -> Option<&str> {
+    pub(crate) fn search_query(&self) -> Option<&str> {
         self.search.as_ref().map(TranscriptSearch::query)
     }
 
-    pub(super) fn search_position(&self) -> Option<(usize, usize)> {
+    pub(crate) fn search_position(&self) -> Option<(usize, usize)> {
         self.search.as_ref().and_then(TranscriptSearch::position)
     }
 
-    pub(super) fn search_push(&mut self, character: char) {
+    pub(crate) fn search_push(&mut self, character: char) {
         if let Some(search) = self.search.as_mut() {
             search.push(character);
         }
     }
 
-    pub(super) fn search_backspace(&mut self) {
+    pub(crate) fn search_backspace(&mut self) {
         if let Some(search) = self.search.as_mut() {
             search.backspace();
         }
     }
 
-    pub(super) fn search_paste(&mut self, text: &str) {
+    pub(crate) fn search_paste(&mut self, text: &str) {
         if let Some(search) = self.search.as_mut() {
             search.paste(text);
         }
     }
 
-    pub(super) fn search_next(&mut self, reverse: bool) {
+    pub(crate) fn search_next(&mut self, reverse: bool) {
         if let Some(index) = self.search.as_mut().and_then(|search| search.next(reverse)) {
             self.selected = Some(index);
             self.reveal_selected = true;
         }
     }
 
-    pub(super) fn poll_search(&mut self) -> bool {
+    pub(crate) fn poll_search(&mut self) -> bool {
         let Some(result) = self.search.as_mut().and_then(TranscriptSearch::poll) else {
             return false;
         };
@@ -435,27 +435,27 @@ impl Transcript {
         true
     }
 
-    pub(super) fn take_reveal_selected(&mut self) -> bool {
+    pub(crate) fn take_reveal_selected(&mut self) -> bool {
         std::mem::take(&mut self.reveal_selected)
     }
 
-    pub(super) fn last_assistant_text(&self) -> Option<&str> {
+    pub(crate) fn last_assistant_text(&self) -> Option<&str> {
         self.entries.iter().rev().find_map(|entry| match entry {
             Entry::Assistant(text) if !text.is_empty() => Some(text.as_str()),
             _ => None,
         })
     }
 
-    pub(super) fn has_streaming_assistant(&self) -> bool {
+    pub(crate) fn has_streaming_assistant(&self) -> bool {
         self.streaming_assistant.is_some()
     }
 
-    pub(super) fn streaming_index(&self) -> Option<usize> {
+    pub(crate) fn streaming_index(&self) -> Option<usize> {
         self.streaming_assistant
             .or_else(|| self.streaming_reasoning.map(|(_, index)| index))
     }
 
-    pub(super) fn running_tool_index(&self) -> Option<usize> {
+    pub(crate) fn running_tool_index(&self) -> Option<usize> {
         self.running_tool
     }
 
@@ -463,7 +463,7 @@ impl Transcript {
     /// ticking. Called when the reasoning phase ends: text arrives, a new
     /// segment opens, a tool is prepared or starts, or the response
     /// completes.
-    pub(super) fn close_streaming_reasoning(&mut self) {
+    pub(crate) fn close_streaming_reasoning(&mut self) {
         let Some((_, index)) = self.streaming_reasoning.take() else {
             return;
         };
@@ -478,13 +478,13 @@ impl Transcript {
     /// Settles all stream-only state after a response succeeds, fails, or is
     /// canceled. Without this cleanup, the next turn can append to an old
     /// reasoning segment or reset the transcript to an earlier turn.
-    pub(super) fn finish_streaming_response(&mut self) {
+    pub(crate) fn finish_streaming_response(&mut self) {
         self.streaming_entries_start = None;
         self.streaming_assistant = None;
         self.close_streaming_reasoning();
     }
 
-    pub(super) fn push_user(&mut self, content: String) {
+    pub(crate) fn push_user(&mut self, content: String) {
         self.mark_progress();
         self.entries.push(Entry::User(content));
         if self.focused {
@@ -494,7 +494,7 @@ impl Transcript {
 
     /// Opens the live entry of a `!` command. It shows the command and its
     /// output as the recorded run will, so settling only adds the ending.
-    pub(super) fn begin_shell(&mut self, script: &str) {
+    pub(crate) fn begin_shell(&mut self, script: &str) {
         self.mark_progress();
         self.entries
             .push(Entry::User(Message::shell_run_text(script, "")));
@@ -511,7 +511,7 @@ impl Transcript {
 
     /// Appends streamed output to the live `!` entry, up to a bound so a
     /// chatty command cannot grow the view without end.
-    pub(super) fn shell_output(&mut self, text: &str) {
+    pub(crate) fn shell_output(&mut self, text: &str) {
         let Some(live) = &mut self.live_shell else {
             return;
         };
@@ -529,11 +529,11 @@ impl Transcript {
     }
 
     /// The live `!` entry, which keeps changing until the run settles.
-    pub(super) fn live_shell_index(&self) -> Option<usize> {
+    pub(crate) fn live_shell_index(&self) -> Option<usize> {
         self.live_shell.as_ref().map(|live| live.index)
     }
 
-    pub(super) fn push_steer(&mut self, content: String) {
+    pub(crate) fn push_steer(&mut self, content: String) {
         self.mark_progress();
         self.entries.push(Entry::Steer(content));
         if self.focused {
@@ -541,7 +541,7 @@ impl Transcript {
         }
     }
 
-    pub(super) fn notice(&mut self, text: String) {
+    pub(crate) fn notice(&mut self, text: String) {
         self.entries.push(Entry::Notice(text));
     }
 
@@ -549,7 +549,7 @@ impl Transcript {
     /// against a transcript rebuilt since it was shown. The entry stays in
     /// place, empty, so indices held elsewhere remain valid; hidden entries
     /// render nothing and navigation skips them.
-    pub(super) fn hide_notice(&mut self, index: usize, text: &str) -> bool {
+    pub(crate) fn hide_notice(&mut self, index: usize, text: &str) -> bool {
         let Some(Entry::Notice(content)) = self.entries.get_mut(index) else {
             return false;
         };
@@ -566,14 +566,14 @@ impl Transcript {
         true
     }
 
-    pub(super) fn push_diff(&mut self, path: String, lines: Vec<super::tool_view::ToolLine>) {
+    pub(crate) fn push_diff(&mut self, path: String, lines: Vec<super::DiffLine>) {
         self.entries.push(Entry::Diff { path, lines });
         if self.focused {
             self.selected = Some(self.entries.len() - 1);
         }
     }
 
-    pub(super) fn apply(&mut self, event: TranscriptEvent) {
+    pub(crate) fn apply(&mut self, event: TranscriptEvent) {
         self.mark_progress();
         match event {
             TranscriptEvent::TextDelta(text) => {
@@ -678,11 +678,11 @@ impl Transcript {
 
 impl Entry {
     /// A notice emptied by [`Transcript::hide_notice`].
-    pub(super) fn is_hidden(&self) -> bool {
+    pub(crate) fn is_hidden(&self) -> bool {
         matches!(self, Self::Notice(text) if text.is_empty())
     }
 
-    pub(super) fn searchable_text(&self) -> String {
+    pub(crate) fn searchable_text(&self) -> String {
         match self {
             Self::User(text)
             | Self::Steer(text)
@@ -696,7 +696,7 @@ impl Entry {
                 let mut text = String::from(path.as_str());
                 for line in lines {
                     text.push('\n');
-                    text.push_str(&line.text);
+                    text.push_str(&line.marked());
                 }
                 text
             }
@@ -709,7 +709,7 @@ impl Entry {
         }
     }
 
-    pub(super) fn copy_text(&self) -> String {
+    pub(crate) fn copy_text(&self) -> String {
         match self {
             Self::Tool { output, args, .. } if output.is_empty() => args.clone(),
             Self::Tool { output, .. } => output.clone(),
@@ -722,7 +722,7 @@ impl Entry {
                 let mut text = String::from(path.as_str());
                 for line in lines {
                     text.push('\n');
-                    text.push_str(&line.text);
+                    text.push_str(&line.marked());
                 }
                 text
             }
@@ -730,7 +730,7 @@ impl Entry {
         }
     }
 
-    pub(super) fn label(&self) -> &str {
+    pub(crate) fn label(&self) -> &str {
         match self {
             Self::User(_) => "Prompt",
             Self::Steer(_) => "Steer",
@@ -863,7 +863,7 @@ mod tests {
 
     #[test]
     fn diff_entries_carry_label_copy_and_search_text() {
-        let lines = super::super::tool_view::edit_diff("before", "after");
+        let lines = super::super::edit_diff("before", "after");
         let mut transcript = Transcript::from_messages(&[]);
 
         transcript.push_diff("note.txt".into(), lines);

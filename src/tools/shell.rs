@@ -4,6 +4,7 @@
 //! The registry owns discovery and dispatch; this module owns the shell
 //! schemas and their execution against [`BackgroundProcessManager`].
 
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -89,13 +90,18 @@ pub(super) fn background_entries() -> Vec<ToolEntry> {
     ]
 }
 
-pub(super) fn execute(args: &Value, background: Option<&BackgroundProcessManager>) -> ToolOutcome {
-    execute_with_path(args, background, None)
+pub(super) fn execute(
+    args: &Value,
+    background: Option<&BackgroundProcessManager>,
+    work_dir: &Path,
+) -> ToolOutcome {
+    execute_with_path(args, background, work_dir, None)
 }
 
 pub(super) fn execute_with_path(
     args: &Value,
     background: Option<&BackgroundProcessManager>,
+    work_dir: &Path,
     path: Option<&std::ffi::OsStr>,
 ) -> ToolOutcome {
     let command = match str_arg(args, "command") {
@@ -131,7 +137,7 @@ pub(super) fn execute_with_path(
         return match background.start(StartSpec {
             command: command.to_string(),
             name: name.clone(),
-            cwd: crate::config::working_dir(),
+            cwd: work_dir.to_path_buf(),
             timeout,
         }) {
             Ok(started) => ToolOutcome::ok(format!(
@@ -153,7 +159,7 @@ pub(super) fn execute_with_path(
         None => SHELL_DEFAULT_TIMEOUT_SECS,
     };
     let timeout = Duration::from_secs(timeout_secs);
-    let cmd = match super::exec::shell_command(command, path) {
+    let cmd = match super::exec::shell_command(command, work_dir, path) {
         Ok(cmd) => cmd,
         Err(e) => return ToolOutcome::error(format!("failed to spawn shell: {e}")),
     };
@@ -295,6 +301,7 @@ mod tests {
         let out = execute(
             &json!({"command": "echo started; sleep 30", "timeout_secs": 1}),
             None,
+            Path::new("."),
         );
         assert!(out.is_error);
         assert!(out.content.contains("started"), "{}", out.content);
@@ -309,7 +316,11 @@ mod tests {
 
     #[test]
     fn shell_builtin_reports_exit_code() {
-        let out = execute(&json!({"command": "echo hello; exit 2"}), None);
+        let out = execute(
+            &json!({"command": "echo hello; exit 2"}),
+            None,
+            Path::new("."),
+        );
         assert!(out.is_error);
         assert!(out.content.contains("hello"));
         assert!(out.content.contains("exit code: 2"));

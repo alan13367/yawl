@@ -211,11 +211,11 @@ pub(super) fn build_frame_with_images(
     }
     let columns = columns.max(20);
     let rows = rows.max(8);
-    if state.transcript.viewer_open() {
+    if state.chat.transcript.viewer_open() {
         let (lines, cursor) = render_block_viewer(state, columns, rows);
         // A viewer that closed itself falls through to a transcript frame and
         // owns the jump button that frame just recorded.
-        if state.transcript.viewer_open() {
+        if state.chat.transcript.viewer_open() {
             return frame_without_transcript_controls(state, lines, cursor);
         }
         state.transcript_row_entries.clear();
@@ -252,7 +252,7 @@ pub(super) fn build_frame_with_images(
     let activity_height = activity_rows.len();
     let status_line = super::status_bar::render(state, columns);
     let status_height = usize::from(status_line.is_some());
-    let search_height = usize::from(state.transcript.search_active());
+    let search_height = usize::from(state.chat.transcript.search_active());
     let max_input_lines = (rows / 3).max(1);
     let max_question_lines = rows
         .saturating_sub(2 + activity_height + status_height + search_height)
@@ -382,7 +382,7 @@ pub(super) fn build_frame_with_images(
         region.extend(lines);
         picker_cursor = cursor;
         state.transcript_row_entries.clear();
-    } else if visible.is_empty() && state.transcript.is_empty() {
+    } else if visible.is_empty() && state.chat.transcript.is_empty() {
         region.extend(render_welcome(
             state.accent_color,
             &state.welcome,
@@ -403,8 +403,8 @@ pub(super) fn build_frame_with_images(
             " ".repeat(transcript_width),
             transcript_height.saturating_sub(visible.len()),
         ));
-        let selected = state.transcript.selected_index();
-        let focused = state.transcript.is_focused();
+        let selected = state.chat.transcript.selected_index();
+        let focused = state.chat.transcript.is_focused();
         region.extend(visible.iter().map(|(line, owner)| {
             let line = markdown::fit_width(line, transcript_width);
             if focused && transcript_width > 1 && owner.map(|owner| owner.entry) == selected {
@@ -441,8 +441,8 @@ pub(super) fn build_frame_with_images(
         0
     };
     let mut frame = region;
-    if let Some(query) = state.transcript.search_query() {
-        let position = state.transcript.search_position().map_or_else(
+    if let Some(query) = state.chat.transcript.search_query() {
+        let position = state.chat.transcript.search_position().map_or_else(
             || "0/0".to_string(),
             |(current, total)| format!("{current}/{total}"),
         );
@@ -469,8 +469,8 @@ pub(super) fn build_frame_with_images(
         Some("Plan ready")
     } else if shell_mode {
         Some("Shell")
-    } else if state.turn_started.is_some()
-        && let Some(phase) = state.plan_phase
+    } else if state.chat.turn_started.is_some()
+        && let Some(phase) = state.chat.plan_phase
     {
         Some(match phase {
             PlanPhase::Planning => "Planning",
@@ -513,7 +513,7 @@ pub(super) fn build_frame_with_images(
         (row + 1, column + 1)
     } else if hide_input_cursor || plan_handoff {
         HIDDEN_CURSOR
-    } else if let Some(query) = state.transcript.search_query() {
+    } else if let Some(query) = state.chat.transcript.search_query() {
         (
             transcript_height + 1,
             (8 + markdown::visible_width(query)).min(columns.saturating_sub(1)),
@@ -557,13 +557,13 @@ fn render_block_viewer(
     columns: usize,
     rows: usize,
 ) -> (Vec<String>, (usize, usize)) {
-    let Some(index) = state.transcript.selected_index() else {
-        state.transcript.close_viewer();
+    let Some(index) = state.chat.transcript.selected_index() else {
+        state.chat.transcript.close_viewer();
         return build_frame(state, &Editor::default(), columns, rows);
     };
     let labels = subagent_labels(state);
-    let Some(entry) = state.transcript.entry(index) else {
-        state.transcript.close_viewer();
+    let Some(entry) = state.chat.transcript.entry(index) else {
+        state.chat.transcript.close_viewer();
         return build_frame(state, &Editor::default(), columns, rows);
     };
     // The viewer reuses `scroll_offset` for its own content.
@@ -579,7 +579,7 @@ fn render_block_viewer(
         entry,
         columns,
         true,
-        state.hide_reasoning,
+        state.chat.hide_reasoning,
         ImageSupport::None,
         state.accent_color,
         &labels,

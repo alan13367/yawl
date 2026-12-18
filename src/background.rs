@@ -284,7 +284,7 @@ impl BackgroundProcessManager {
             let _ = worker.join();
         }
 
-        let mut command = match crate::tools::exec::shell_command(&spec.command, None) {
+        let mut command = match crate::tools::exec::shell_command(&spec.command, &spec.cwd, None) {
             Ok(command) => command,
             Err(error) => {
                 self.remove_failed_start(&id);
@@ -292,7 +292,6 @@ impl BackgroundProcessManager {
             }
         };
         command
-            .current_dir(&spec.cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

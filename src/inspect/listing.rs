@@ -46,8 +46,7 @@ pub(crate) fn tools(config: &Config, machine: bool) {
 
 /// Resumable sessions for the working directory, newest first.
 pub(crate) fn sessions(config: &Config, machine: bool) -> Result<(), Error> {
-    let cwd = crate::config::working_dir();
-    let infos = crate::session::list(&config.session_dirs(&cwd).project)?;
+    let infos = crate::session::list(&config.session_dirs(&config.work_dir).project)?;
     if machine {
         print_json(&json!({
             "sessions": infos.iter().map(|info| json!({

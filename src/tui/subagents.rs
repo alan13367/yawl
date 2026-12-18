@@ -382,7 +382,7 @@ pub(super) fn render(
         } => render_takeover(
             &TakeoverContext {
                 snapshots: &state.subagent_snapshots,
-                hide_reasoning: state.hide_reasoning,
+                hide_reasoning: state.chat.hide_reasoning,
                 expanded: *expanded,
                 accent_color: state.accent_color,
                 spinner_tick: state.spinner_tick,

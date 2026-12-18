@@ -1,5 +1,7 @@
 //! Conservative command gate for read-only planning inspection.
 
+use std::path::Path;
+
 use serde_json::Value;
 
 const ALLOWED_COMMANDS: &[&str] = &[
@@ -43,7 +45,7 @@ struct PlannedCommand {
     then: Option<&'static str>,
 }
 
-pub(super) fn prepare(args: &Value) -> Result<Value, String> {
+pub(super) fn prepare(args: &Value, work_dir: &Path) -> Result<Value, String> {
     if args.get("background").is_some() || args.get("name").is_some() {
         return Err("background commands are unavailable during planning".into());
     }
@@ -58,7 +60,7 @@ pub(super) fn prepare(args: &Value) -> Result<Value, String> {
         validate_command(&planned.words)?;
     }
     let mut prepared = args.clone();
-    prepared["command"] = Value::String(render_pipeline(&commands));
+    prepared["command"] = Value::String(render_pipeline(&commands, work_dir));
     Ok(prepared)
 }
 
@@ -370,10 +372,10 @@ fn parse_pipeline(command: &str) -> Result<Vec<PlannedCommand>, String> {
     Ok(commands)
 }
 
-fn render_pipeline(commands: &[PlannedCommand]) -> String {
+fn render_pipeline(commands: &[PlannedCommand], work_dir: &Path) -> String {
     let mut rendered = String::new();
     for planned in commands {
-        rendered.push_str(&render_command(&planned.words));
+        rendered.push_str(&render_command(&planned.words, work_dir));
         for redirect in &planned.redirects {
             rendered.push(' ');
             rendered.push_str(redirect);
@@ -389,7 +391,7 @@ fn render_pipeline(commands: &[PlannedCommand]) -> String {
     rendered
 }
 
-fn render_command(words: &[String]) -> String {
+fn render_command(words: &[String], work_dir: &Path) -> String {
     let quote = |words: &[String]| {
         words
             .iter()
@@ -405,9 +407,7 @@ fn render_command(words: &[String]) -> String {
             for setting in GIT_PROGRAMS_OFF
                 .iter()
                 .map(|setting| (*setting).to_string())
-                .chain(super::git::repository_filters_off(std::path::Path::new(
-                    ".",
-                )))
+                .chain(super::git::repository_filters_off(work_dir))
             {
                 rebuilt.push("-c".into());
                 rebuilt.push(setting);
@@ -426,19 +426,15 @@ fn render_command(words: &[String]) -> String {
     }
 }
 
-pub(super) fn inspection_path() -> Option<std::ffi::OsString> {
-    let cwd = std::env::current_dir().ok();
-    let canonical_cwd = cwd
-        .as_ref()
-        .and_then(|path| crate::paths::canonicalize(path).ok());
+/// `PATH` without directories inside the project, so inspection never runs a
+/// program the project supplies.
+pub(super) fn inspection_path(work_dir: &Path) -> Option<std::ffi::OsString> {
+    let canonical = crate::paths::canonicalize(work_dir).unwrap_or_else(|_| work_dir.to_path_buf());
     let paths = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .filter(|path| path.is_absolute())
         .filter(|path| {
             let resolved = crate::paths::canonicalize(path).unwrap_or_else(|_| path.clone());
-            cwd.as_ref().is_none_or(|cwd| !path.starts_with(cwd))
-                && canonical_cwd
-                    .as_ref()
-                    .is_none_or(|cwd| !resolved.starts_with(cwd))
+            !path.starts_with(work_dir) && !resolved.starts_with(&canonical)
         })
         .collect::<Vec<_>>();
     std::env::join_paths(paths).ok()
@@ -455,6 +451,10 @@ fn push_word(words: &mut Vec<String>, word: &mut String, quoted: &mut bool) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn prepare(args: &Value) -> Result<Value, String> {
+        super::prepare(args, Path::new("."))
+    }
 
     fn command(command: &str) -> Value {
         json!({"command": command})

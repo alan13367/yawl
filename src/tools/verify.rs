@@ -22,13 +22,13 @@ pub(crate) struct VerifyRun {
     pub(crate) output: String,
 }
 
-pub(crate) fn run(command: &str, output_dir: &Path) -> VerifyRun {
+pub(crate) fn run(command: &str, work_dir: &Path, output_dir: &Path) -> VerifyRun {
     let failed = |output: String| VerifyRun {
         passed: false,
         interrupted: false,
         output,
     };
-    let shell = match exec::shell_command(command, None) {
+    let shell = match exec::shell_command(command, work_dir, None) {
         Ok(shell) => shell,
         Err(error) => return failed(format!("could not start the shell: {error}")),
     };
@@ -63,11 +63,11 @@ mod tests {
     #[test]
     fn exit_status_decides_and_output_comes_back() {
         let directory = crate::test_support::unique_temp_dir("verify");
-        let passed = run("echo all good", &directory);
+        let passed = run("echo all good", Path::new("."), &directory);
         assert!(passed.passed);
         assert_eq!(passed.output.trim(), "all good");
 
-        let failed = run("echo broken >&2; exit 3", &directory);
+        let failed = run("echo broken >&2; exit 3", Path::new("."), &directory);
         assert!(!failed.passed);
         assert!(!failed.interrupted);
         assert!(failed.output.contains("broken"), "{}", failed.output);

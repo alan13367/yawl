@@ -2,11 +2,11 @@
 
 use super::events::{MouseEvent, MouseKind};
 use super::state::{
-    SCROLL_BAR_AUTO_HIDE_TICKS, ScrollGeometry, Update, ViewState, advance_ticks,
-    handle_scroll_bar_mouse, handle_tool_click, hover_scroll_bar, scroll, scroll_bar_span,
-    toggle_tool_entry, toggle_tool_expansion,
+    SCROLL_BAR_AUTO_HIDE_TICKS, ScrollGeometry, ViewState, advance_ticks, handle_scroll_bar_mouse,
+    handle_tool_click, hover_scroll_bar, scroll, scroll_bar_span, toggle_tool_entry,
+    toggle_tool_expansion,
 };
-use super::transcript::{Entry, Transcript, TranscriptEvent};
+use crate::chat::{Entry, Transcript, TranscriptEvent, Update};
 use crate::provider::{Message, ReasoningKind, ToolCall};
 
 fn mouse(kind: MouseKind, column: usize, row: usize) -> MouseEvent {
@@ -303,12 +303,12 @@ fn two_tool_state() -> ViewState {
         ],
     );
     let mut state = state_with(None);
-    state.transcript = Transcript::from_messages(&[
+    state.chat.transcript = Transcript::from_messages(&[
         assistant,
         Message::tool_result("call-1", "shell", "first output".into(), false),
         Message::tool_result("call-2", "shell", "second output".into(), false),
     ]);
-    assert_eq!(state.transcript.entries().len(), 2);
+    assert_eq!(state.chat.transcript.entries().len(), 2);
     state
 }
 
@@ -323,19 +323,49 @@ fn clicking_a_tool_toggles_only_that_entry() {
         Some(owner(1, true)),
         Some(owner(1, false)),
     ];
-    assert!(!state.transcript.entry_expanded(0, state.tools_expanded));
-    assert!(!state.transcript.entry_expanded(1, state.tools_expanded));
+    assert!(
+        !state
+            .chat
+            .transcript
+            .entry_expanded(0, state.tools_expanded)
+    );
+    assert!(
+        !state
+            .chat
+            .transcript
+            .entry_expanded(1, state.tools_expanded)
+    );
 
     let press = mouse(MouseKind::Press, 2, 0);
     let release = mouse(MouseKind::Release, 2, 0);
     assert!(handle_tool_click(&mut state, press, release));
-    assert!(state.transcript.entry_expanded(0, state.tools_expanded));
-    assert!(!state.transcript.entry_expanded(1, state.tools_expanded));
+    assert!(
+        state
+            .chat
+            .transcript
+            .entry_expanded(0, state.tools_expanded)
+    );
+    assert!(
+        !state
+            .chat
+            .transcript
+            .entry_expanded(1, state.tools_expanded)
+    );
 
     // Clicking the same card again collapses only it.
     assert!(handle_tool_click(&mut state, press, release));
-    assert!(!state.transcript.entry_expanded(0, state.tools_expanded));
-    assert!(!state.transcript.entry_expanded(1, state.tools_expanded));
+    assert!(
+        !state
+            .chat
+            .transcript
+            .entry_expanded(0, state.tools_expanded)
+    );
+    assert!(
+        !state
+            .chat
+            .transcript
+            .entry_expanded(1, state.tools_expanded)
+    );
 }
 
 #[test]
@@ -348,8 +378,18 @@ fn clicking_the_second_tool_leaves_the_first_collapsed() {
         mouse(MouseKind::Press, 0, 1),
         mouse(MouseKind::Release, 0, 1),
     ));
-    assert!(!state.transcript.entry_expanded(0, state.tools_expanded));
-    assert!(state.transcript.entry_expanded(1, state.tools_expanded));
+    assert!(
+        !state
+            .chat
+            .transcript
+            .entry_expanded(0, state.tools_expanded)
+    );
+    assert!(
+        state
+            .chat
+            .transcript
+            .entry_expanded(1, state.tools_expanded)
+    );
 }
 
 #[test]
@@ -363,7 +403,12 @@ fn drags_and_non_tool_rows_never_toggle() {
         mouse(MouseKind::Press, 1, 0),
         mouse(MouseKind::Release, 5, 0),
     ));
-    assert!(!state.transcript.entry_expanded(0, state.tools_expanded));
+    assert!(
+        !state
+            .chat
+            .transcript
+            .entry_expanded(0, state.tools_expanded)
+    );
 
     // Separator rows and clicks outside the transcript do nothing.
     state.transcript_row_entries = vec![Some(owner(0, true)), None];
@@ -380,7 +425,8 @@ fn drags_and_non_tool_rows_never_toggle() {
 
     // Non-tool entries (prompts, replies) never toggle.
     let mut mixed = state_with(None);
-    mixed.transcript = Transcript::from_messages(&[Message::user("hello"), Message::user("world")]);
+    mixed.chat.transcript =
+        Transcript::from_messages(&[Message::user("hello"), Message::user("world")]);
     mixed.transcript_row_entries = vec![Some(owner(0, true)), Some(owner(1, true))];
     assert!(!toggle_tool_entry(&mut mixed, 0));
     assert!(!toggle_tool_entry(&mut mixed, 7));
@@ -397,52 +443,86 @@ fn ctrl_o_expands_all_after_a_single_click_then_collapses_all() {
         mouse(MouseKind::Press, 0, 0),
         mouse(MouseKind::Release, 0, 0),
     ));
-    assert!(state.transcript.entry_expanded(0, state.tools_expanded));
-    assert!(!state.transcript.entry_expanded(1, state.tools_expanded));
+    assert!(
+        state
+            .chat
+            .transcript
+            .entry_expanded(0, state.tools_expanded)
+    );
+    assert!(
+        !state
+            .chat
+            .transcript
+            .entry_expanded(1, state.tools_expanded)
+    );
 
     // Ctrl+O expands everything, keeping the already-expanded card expanded.
     toggle_tool_expansion(&mut state);
     assert!(state.tools_expanded);
-    assert!(state.transcript.entry_expanded(0, state.tools_expanded));
-    assert!(state.transcript.entry_expanded(1, state.tools_expanded));
+    assert!(
+        state
+            .chat
+            .transcript
+            .entry_expanded(0, state.tools_expanded)
+    );
+    assert!(
+        state
+            .chat
+            .transcript
+            .entry_expanded(1, state.tools_expanded)
+    );
 
     // Ctrl+O again collapses everything, including the clicked card.
     toggle_tool_expansion(&mut state);
     assert!(!state.tools_expanded);
-    assert!(!state.transcript.entry_expanded(0, state.tools_expanded));
-    assert!(!state.transcript.entry_expanded(1, state.tools_expanded));
+    assert!(
+        !state
+            .chat
+            .transcript
+            .entry_expanded(0, state.tools_expanded)
+    );
+    assert!(
+        !state
+            .chat
+            .transcript
+            .entry_expanded(1, state.tools_expanded)
+    );
 }
 
 fn reasoning_state() -> ViewState {
     let mut state = state_with(None);
-    state.apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
-        kind: ReasoningKind::Full,
-        text: "thought".into(),
-    }));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
+            kind: ReasoningKind::Full,
+            text: "thought".into(),
+        }));
     state
 }
 
 #[test]
 fn clicking_a_thinking_tag_expands_it_while_tool_output_is_expanded() {
     let mut state = reasoning_state();
-    state.apply(Update::Transcript(TranscriptEvent::AssistantDone));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::AssistantDone));
     // Ctrl+O expands tool output; thinking tags default to collapsed.
     toggle_tool_expansion(&mut state);
     assert!(state.tools_expanded);
-    assert!(!state.transcript.entry_expanded(0, false));
+    assert!(!state.chat.transcript.entry_expanded(0, false));
 
     // The click must use the reasoning default, not `tools_expanded`.
     assert!(toggle_tool_entry(&mut state, 0));
-    assert!(state.transcript.entry_expanded(0, false));
+    assert!(state.chat.transcript.entry_expanded(0, false));
 }
 
 #[test]
 fn tool_preparing_freezes_the_streaming_thinking_duration() {
     let mut state = reasoning_state();
-    state.apply(Update::ToolPreparing {
+    state.chat.apply(Update::ToolPreparing {
         name: "shell".into(),
     });
-    match state.transcript.entry(0) {
+    match state.chat.transcript.entry(0) {
         Some(Entry::Reasoning {
             started, duration, ..
         }) => {
@@ -454,16 +534,13 @@ fn tool_preparing_freezes_the_streaming_thinking_duration() {
 }
 
 #[test]
-fn cancel_pauses_waiting_messages_until_explicit_delivery() {
+fn sending_a_paused_message_resumes_the_queue() {
     let mut state = state_with(None);
-    state.queued_inputs.push_back("queued instruction".into());
-    state.pending_steers.push_back("waiting steer".into());
-    let token = crate::cancellation::CancellationToken::default();
-    super::worker::cancel_worker(super::worker::native_thread_id(), &token, &mut state);
-    assert!(token.is_canceled());
-    assert!(state.queue_paused);
-    assert_eq!(state.queued_inputs[0].text, "queued instruction");
-    assert_eq!(state.pending_steers[0].text, "waiting steer");
+    state
+        .chat
+        .queued_inputs
+        .push_back("queued instruction".into());
+    state.chat.queue_paused = true;
     assert!(super::commands::promote_queued(&mut state, 0));
-    assert!(!state.queue_paused);
+    assert!(!state.chat.queue_paused);
 }

@@ -34,8 +34,8 @@ pub(super) fn entry() -> ToolEntry {
         }, ToolImpl::ReadFile)
 }
 
-fn read_page(args: &Value) -> ToolOutcome {
-    match page(args) {
+fn read_page(args: &Value, work_dir: &Path) -> ToolOutcome {
+    match page(args, work_dir) {
         Ok(value) => {
             let content = value["content"].as_str().unwrap_or_default();
             let continuation = match value["next_offset"].as_u64() {
@@ -51,13 +51,13 @@ fn read_page(args: &Value) -> ToolOutcome {
     }
 }
 
-fn page(args: &Value) -> Result<Value, String> {
+fn page(args: &Value, work_dir: &Path) -> Result<Value, String> {
     check_canceled()?;
     let path = str_arg(args, "path").map_err(|error| error.content)?;
     let offset = number(args, "offset", 0, 0, u64::MAX)?;
     let limit = number(args, "limit", 16 * 1024, 4, MAX_PAGE_BYTES as u64)?;
-    let mut file =
-        regular_file(Path::new(path)).map_err(|error| format!("cannot read {path}: {error}"))?;
+    let mut file = regular_file(&work_dir.join(path))
+        .map_err(|error| format!("cannot read {path}: {error}"))?;
     let total = file.metadata().map_err(|error| error.to_string())?.len();
     if offset > total {
         return Err(format!("offset {offset} is beyond the file length {total}"));
@@ -88,17 +88,21 @@ fn page(args: &Value) -> Result<Value, String> {
         "next_offset": (end < total).then_some(end), "content": text}))
 }
 
-pub(in crate::tools) fn read_file_for_model(args: &Value, supports_images: bool) -> ToolOutcome {
+pub(in crate::tools) fn read_file_for_model(
+    args: &Value,
+    work_dir: &Path,
+    supports_images: bool,
+) -> ToolOutcome {
     let byte_page = args.get("offset").is_some() || args.get("limit").is_some();
     let line_page = args.get("start_line").is_some() || args.get("line_count").is_some();
     if byte_page && !line_page {
-        return read_page(args);
+        return read_page(args, work_dir);
     }
     let path = match str_arg(args, "path") {
         Ok(p) => p,
         Err(e) => return e,
     };
-    let file = match open_for_read(Path::new(path)) {
+    let file = match open_for_read(&work_dir.join(path)) {
         Ok(file) => file,
         Err(e) => return ToolOutcome::error(format!("cannot read {path}: {e}")),
     };
@@ -356,6 +360,15 @@ mod tests {
     use super::super::test_support::{TestDir, temp_path};
     use super::*;
 
+    // The fixtures use absolute paths, so the working directory is unused.
+    fn read_file_for_model(args: &Value, supports_images: bool) -> ToolOutcome {
+        super::read_file_for_model(args, Path::new(""), supports_images)
+    }
+
+    fn page(args: &Value) -> Result<Value, String> {
+        super::page(args, Path::new(""))
+    }
+
     #[test]
     fn large_text_reads_return_a_numbered_first_page() {
         let root = TestDir::new();
@@ -572,7 +585,10 @@ mod tests {
     fn byte_pages_are_readable_text_not_json_envelopes() {
         let root = TestDir::new();
         let path = root.write("src/example.rs", "fn example() {}\n");
-        let page = read_page(&json!({"path": path, "offset": 0, "limit": 1024}));
+        let page = read_page(
+            &json!({"path": path, "offset": 0, "limit": 1024}),
+            Path::new(""),
+        );
         assert!(page.content.contains("\n\nfn example() {}\n"));
         assert!(!page.content.starts_with('{'));
     }

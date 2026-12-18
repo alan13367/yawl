@@ -10,6 +10,7 @@ use super::{
     CommitMode, Confirm, GitFile, GitFocus, GitSection, GitStatus, GitView, HISTORY_PAGE_SIZE,
     HistoryEntry, LoadedDiff, refresh_visible_diff,
 };
+use std::path::Path;
 use std::time::Instant;
 
 pub(super) struct OperationState {
@@ -24,18 +25,17 @@ impl OperationState {
     }
 }
 
-pub(super) fn open_dashboard(state: &mut OperationState) {
+pub(super) fn open_dashboard(state: &mut OperationState, work_dir: &Path) {
     if !git_available() {
         state.notice("git is not installed.");
         return;
     }
-    let cwd = crate::config::working_dir();
-    let root = match find_root(&cwd) {
+    let root = match find_root(work_dir) {
         Ok(root) => root,
         // Outside a work tree `/git` offers setup: a modal asking for the
         // remote, then the classic README-seed first push.
         Err(FindRootError::NotARepo) => {
-            state.git_init = Some(GitInitFlow::new(cwd));
+            state.git_init = Some(GitInitFlow::new(work_dir.to_path_buf()));
             return;
         }
         Err(error) => {

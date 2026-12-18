@@ -13,28 +13,28 @@ pub(super) fn handle_key(
     terminal: &mut Terminal,
     key: Key,
 ) -> Result<bool, Error> {
-    if state.transcript.search_active() {
+    if state.chat.transcript.search_active() {
         match key {
-            Key::Escape | Key::Ctrl('c') | Key::Ctrl('f') => state.transcript.close_search(),
+            Key::Escape | Key::Ctrl('c') | Key::Ctrl('f') => state.chat.transcript.close_search(),
             Key::Enter | Key::Down => {
-                state.transcript.search_next(false);
+                state.chat.transcript.search_next(false);
                 set_expanded(state, true);
             }
             Key::Up => {
-                state.transcript.search_next(true);
+                state.chat.transcript.search_next(true);
                 set_expanded(state, true);
             }
-            Key::Backspace => state.transcript.search_backspace(),
-            Key::Char(character) => state.transcript.search_push(character),
+            Key::Backspace => state.chat.transcript.search_backspace(),
+            Key::Char(character) => state.chat.transcript.search_push(character),
             _ => {}
         }
         return Ok(true);
     }
 
-    if state.transcript.viewer_open() {
+    if state.chat.transcript.viewer_open() {
         match key {
             Key::Escape | Key::Enter | Key::Ctrl('c') => {
-                state.transcript.close_viewer();
+                state.chat.transcript.close_viewer();
                 state.scroll_offset = 0;
             }
             Key::Up | Key::Char('k') => scroll(state, 1),
@@ -50,22 +50,22 @@ pub(super) fn handle_key(
     }
 
     if key == Key::Ctrl('f') {
-        state.transcript.open_search();
+        state.chat.transcript.open_search();
         return Ok(true);
     }
 
-    if !state.transcript.is_focused() {
+    if !state.chat.transcript.is_focused() {
         return Ok(false);
     }
 
     match key {
-        Key::Tab | Key::Escape | Key::Ctrl('c') => state.transcript.blur(),
-        Key::Up | Key::Char('k') => state.transcript.move_selection(-1),
-        Key::Down | Key::Char('j') => state.transcript.move_selection(1),
+        Key::Tab | Key::Escape | Key::Ctrl('c') => state.chat.transcript.blur(),
+        Key::Up | Key::Char('k') => state.chat.transcript.move_selection(-1),
+        Key::Down | Key::Char('j') => state.chat.transcript.move_selection(1),
         Key::Left | Key::Char('h') => set_expanded(state, false),
         Key::Right | Key::Char('l') => set_expanded(state, true),
         Key::Enter => {
-            state.transcript.open_viewer();
+            state.chat.transcript.open_viewer();
             state.scroll_offset = 0;
         }
         Key::Char('y') => copy_selected(state, terminal)?,
@@ -77,23 +77,24 @@ pub(super) fn handle_key(
 }
 
 pub(super) fn focus_transcript(state: &mut ViewState) {
-    if state.transcript.is_empty() {
+    if state.chat.transcript.is_empty() {
         return;
     }
-    state.transcript.focus();
+    state.chat.transcript.focus();
 }
 
 fn set_expanded(state: &mut ViewState, expanded: bool) {
-    if state.transcript.set_selected_expanded(expanded) {
+    if state.chat.transcript.set_selected_expanded(expanded) {
         state.render_cache.invalidate();
     }
 }
 
 fn copy_selected(state: &mut ViewState, terminal: &mut Terminal) -> Result<(), Error> {
     let Some(text) = state
+        .chat
         .transcript
         .selected_entry()
-        .map(super::transcript::Entry::copy_text)
+        .map(crate::chat::Entry::copy_text)
     else {
         return Ok(());
     };

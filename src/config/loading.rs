@@ -13,21 +13,30 @@ use crate::error::Error;
 
 impl Config {
     pub fn load() -> Result<Config, Error> {
-        let home = std::env::home_dir()
-            .ok_or_else(|| Error::Config("cannot find the home directory".into()))?;
-        Self::load_from(home.join(".yawl"), PathBuf::from(".yawl"))
+        Self::load_in(&super::working_dir())
     }
 
+    /// Loads the configuration for an agent that works in `work_dir`.
+    pub(crate) fn load_in(work_dir: &Path) -> Result<Config, Error> {
+        let home = std::env::home_dir()
+            .ok_or_else(|| Error::Config("cannot find the home directory".into()))?;
+        let work_dir =
+            crate::paths::canonicalize(work_dir).unwrap_or_else(|_| work_dir.to_path_buf());
+        Self::load_from(home.join(".yawl"), work_dir.join(".yawl"))
+    }
+
+    /// `project_dir` is the `.yawl` directory of the project to work in.
     pub(crate) fn load_from(home_dir: PathBuf, project_dir: PathBuf) -> Result<Config, Error> {
         let mut cfg = Self::defaults(home_dir, project_dir);
         let global = cfg.global_config_path();
-        let project = cfg.project_dir.join("config.json");
-        if let Some(file) = read_config_file(&global)? {
+        let project = cfg.project_config_path();
+        let shown_project = cfg.shown_project_config_path();
+        if let Some(file) = read_config_file(&global, &global)? {
             cfg.apply(file)
                 .map_err(|e| Error::Config(format!("{}: {e}", global.display())))?;
         }
         cfg.global_skill_dirs.clone_from(&cfg.skill_dirs);
-        if let Some(file) = read_config_file(&project)? {
+        if let Some(file) = read_config_file(&project, &shown_project)? {
             let has_skill_override = file.skill_dirs.is_some();
             // Provider endpoints, base URLs, and credentials stay pending
             // until the invocation trusts the project. A cloned repository
@@ -35,7 +44,7 @@ impl Config {
             // references into headers of its own choosing.
             cfg.project_config_restricted = file.has_trust_gated_fields();
             cfg.apply(file.without_trust_gated())
-                .map_err(|e| Error::Config(format!("{}: {e}", project.display())))?;
+                .map_err(|e| Error::Config(format!("{}: {e}", shown_project.display())))?;
             if has_skill_override {
                 cfg.project_skill_dirs = Some(cfg.skill_dirs.clone());
             }
@@ -45,6 +54,11 @@ impl Config {
 
     pub(super) fn defaults(home_dir: PathBuf, project_dir: PathBuf) -> Config {
         let home = home_dir.parent().unwrap_or(&home_dir);
+        // A bare `.yawl` is the one in the process's directory.
+        let work_dir = project_dir
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map_or_else(super::working_dir, Path::to_path_buf);
         Config {
             model: None,
             anthropic_base_url: DEFAULT_ANTHROPIC_BASE_URL.to_string(),
@@ -85,6 +99,7 @@ impl Config {
             anthropic_api_key: None,
             openai_api_key: None,
             home_dir,
+            work_dir,
             project_dir,
             project_config_restricted: false,
         }
@@ -101,13 +116,20 @@ impl Config {
         if !self.project_config_restricted {
             return Ok(());
         }
-        if let Some(file) = read_config_file(&self.project_config_path())? {
-            self.apply(file.trust_gated_only()).map_err(|error| {
-                Error::Config(format!("{}: {error}", self.project_config_path().display()))
-            })?;
+        let shown = self.shown_project_config_path();
+        if let Some(file) = self.read_project_config()? {
+            self.apply(file.trust_gated_only())
+                .map_err(|error| Error::Config(format!("{}: {error}", shown.display())))?;
         }
         self.project_config_restricted = false;
         Ok(())
+    }
+
+    fn read_project_config(&self) -> Result<Option<ConfigFile>, Error> {
+        read_config_file(
+            &self.project_config_path(),
+            &self.shown_project_config_path(),
+        )
     }
 
     /// The command a project file withheld until the project is trusted.
@@ -115,7 +137,7 @@ impl Config {
         if !self.project_config_restricted {
             return None;
         }
-        read_config_file(&self.project_config_path())
+        self.read_project_config()
             .ok()
             .flatten()?
             .verify_command
@@ -126,7 +148,8 @@ impl Config {
     /// file that cannot be read now is assumed to, since it was restricted.
     pub(crate) fn project_has_provider_settings(&self) -> bool {
         self.project_config_restricted
-            && read_config_file(&self.project_config_path())
+            && self
+                .read_project_config()
                 .ok()
                 .flatten()
                 .is_none_or(|file| file.has_provider_settings())
@@ -312,13 +335,14 @@ impl Config {
     }
 }
 
-fn read_config_file(path: &Path) -> Result<Option<ConfigFile>, Error> {
+/// `shown` is how errors name the file.
+fn read_config_file(path: &Path, shown: &Path) -> Result<Option<ConfigFile>, Error> {
     match std::fs::read_to_string(path) {
         Ok(text) => serde_json::from_str(&text)
             .map(Some)
-            .map_err(|e| Error::Config(format!("{}: {e}", path.display()))),
+            .map_err(|e| Error::Config(format!("{}: {e}", shown.display()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Error::Config(format!("{}: {e}", path.display()))),
+        Err(e) => Err(Error::Config(format!("{}: {e}", shown.display()))),
     }
 }
 
@@ -404,6 +428,26 @@ mod tests {
             providers: default_local_providers(),
             ..Config::test_default()
         }
+    }
+
+    #[test]
+    fn a_project_is_read_from_its_own_directory_and_named_relative_to_it() {
+        let root = crate::test_support::unique_temp_dir("config-work-dir");
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".yawl")).expect("project directory");
+        let file = project.join(".yawl/config.json");
+        std::fs::write(&file, r#"{"model":"here"}"#).expect("project config");
+
+        let config = Config::load_from(root.join("home"), project.join(".yawl")).expect("config");
+        assert_eq!(config.work_dir, project);
+        assert_eq!(config.model.as_deref(), Some("here"));
+        assert_eq!(config.reload().expect("reload").work_dir, project);
+
+        std::fs::write(&file, "{").expect("broken config");
+        let error = config.reload().expect_err("broken config").to_string();
+        assert!(error.contains(".yawl"), "{error}");
+        assert!(!error.contains(&root.display().to_string()), "{error}");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

@@ -46,11 +46,14 @@ fn assistant_transcript_reflows_whole_words_when_width_changes() {
 #[test]
 fn frame_keeps_input_and_status_pinned() {
     let mut state = ViewState {
-        transcript: Transcript::from_messages(&[crate::provider::Message::assistant(
-            "hello".into(),
-            Vec::new(),
-        )]),
-        context_tokens: 12,
+        chat: Chat {
+            transcript: Transcript::from_messages(&[crate::provider::Message::assistant(
+                "hello".into(),
+                Vec::new(),
+            )]),
+            context_tokens: 12,
+            ..Chat::test_default()
+        },
         ..ViewState::test_default()
     };
     let editor = Editor::default();
@@ -78,10 +81,10 @@ fn frame_keeps_input_and_status_pinned() {
     );
     assert!(frame[8].contains("38;2;238;238;238"));
 
-    state.usage.tokens.input_tokens = 100;
-    state.usage.tokens.cached_input_tokens = 50;
-    state.usage.tokens.cache_details_reported = true;
-    state.usage.cache_reported_input_tokens = 100;
+    state.chat.usage.tokens.input_tokens = 100;
+    state.chat.usage.tokens.cached_input_tokens = 50;
+    state.chat.usage.tokens.cache_details_reported = true;
+    state.chat.usage.cache_reported_input_tokens = 100;
     let (frame, _) = build_frame(&mut state, &editor, 40, 12);
     let status_plain = markdown::strip_ansi(
         frame
@@ -106,10 +109,13 @@ fn frame_keeps_input_and_status_pinned() {
 #[test]
 fn shell_mode_recolors_the_composer_and_labels_it() {
     let mut state = ViewState {
-        transcript: Transcript::from_messages(&[crate::provider::Message::assistant(
-            "hello".into(),
-            Vec::new(),
-        )]),
+        chat: Chat {
+            transcript: Transcript::from_messages(&[crate::provider::Message::assistant(
+                "hello".into(),
+                Vec::new(),
+            )]),
+            ..Chat::test_default()
+        },
         ..ViewState::test_default()
     };
     let mut editor = Editor::default();
@@ -126,7 +132,7 @@ fn shell_mode_recolors_the_composer_and_labels_it() {
     assert!(markdown::strip_ansi(&joined).contains(" Shell "));
 
     // While a turn runs, Enter queues a `!` command, so it still shows.
-    state.turn_started = Some(std::time::Instant::now());
+    state.chat.turn_started = Some(std::time::Instant::now());
     let (frame, _) = build_frame(&mut state, &editor, 40, 12);
     assert!(frame.join("\n").contains(&shell_border));
 }
@@ -135,15 +141,15 @@ fn shell_mode_recolors_the_composer_and_labels_it() {
 fn a_running_shell_command_shows_its_output_as_it_arrives() {
     let mut state = ViewState::test_default();
     let editor = Editor::default();
-    state.transcript.begin_shell("cargo test");
+    state.chat.transcript.begin_shell("cargo test");
     let (frame, _) = build_frame(&mut state, &editor, 60, 16);
     assert!(markdown::strip_ansi(&frame.join("\n")).contains("$ cargo test"));
 
     // The first frame rendered the entry; later output must still show.
-    state.transcript.shell_output("running 3 tests\n");
+    state.chat.transcript.shell_output("running 3 tests\n");
     let (frame, _) = build_frame(&mut state, &editor, 60, 16);
     assert!(markdown::strip_ansi(&frame.join("\n")).contains("running 3 tests"));
-    state.transcript.shell_output("test result: ok");
+    state.chat.transcript.shell_output("test result: ok");
     let (frame, _) = build_frame(&mut state, &editor, 60, 16);
     assert!(markdown::strip_ansi(&frame.join("\n")).contains("test result: ok"));
 }
@@ -154,7 +160,7 @@ fn pasted_image_tag_uses_a_distinct_composer_color() {
     state.accent_color = UiColor::parse("blue").expect("blue accent");
     let mut editor = Editor::default();
     editor.paste("See ");
-    editor.insert_image(super::clipboard::StagedImage {
+    editor.insert_image(crate::chat::StagedImage {
         id: 1,
         path: std::path::PathBuf::from("/unused/image.png"),
         media_type: "image/png".into(),
@@ -224,7 +230,7 @@ fn input_box_moves_complete_words_to_the_next_row() {
 #[test]
 fn busy_input_box_hints_what_enter_tab_and_esc_do() {
     let mut state = empty_session_state();
-    state.turn_started = Some(std::time::Instant::now());
+    state.chat.turn_started = Some(std::time::Instant::now());
     let bottom_border = |state: &mut ViewState, editor: &Editor, columns: usize| {
         let (frame, _) = build_frame(state, editor, columns, 12);
         frame
@@ -250,7 +256,7 @@ fn busy_input_box_hints_what_enter_tab_and_esc_do() {
     );
     assert_eq!(markdown::visible_width(&narrow), 30);
 
-    state.turn_started = None;
+    state.chat.turn_started = None;
     let idle = bottom_border(&mut state, &editor, 60);
     assert!(!idle.contains("Esc"), "{idle}");
 }
@@ -278,7 +284,7 @@ fn wide_input_glyphs_are_not_clipped_at_the_text_box_edge() {
 #[test]
 fn active_background_terminal_sits_above_composer_without_moving_cursor() {
     let mut state = empty_session_state();
-    state.transcript = Transcript::from_messages(&[crate::provider::Message::assistant(
+    state.chat.transcript = Transcript::from_messages(&[crate::provider::Message::assistant(
         "server setup complete".into(),
         Vec::new(),
     )]);
@@ -343,11 +349,11 @@ fn active_background_terminal_sits_above_composer_without_moving_cursor() {
         assert_eq!(state.transcript_row_entries.len(), height - 6);
     }
 
-    state.transcript.open_search();
-    state.transcript.search_push('s');
+    state.chat.transcript.open_search();
+    state.chat.transcript.search_push('s');
     let (frame, cursor) = build_frame(&mut state, &Editor::default(), 54, 12);
     assert!(markdown::strip_ansi(&frame[cursor.0 - 1]).contains("Find"));
-    state.transcript.close_search();
+    state.chat.transcript.close_search();
 
     state.background_processes.shutdown_and_discard();
     assert!(
@@ -417,7 +423,7 @@ fn image_tool_results_reserve_rows_below_their_tool_card() {
         ),
     ];
     let mut state = empty_session_state();
-    state.transcript = Transcript::from_messages(&messages);
+    state.chat.transcript = Transcript::from_messages(&messages);
 
     let rendered =
         build_frame_with_images(&mut state, &Editor::default(), 80, 30, ImageSupport::Png);
@@ -478,10 +484,12 @@ fn reasoning_collapses_to_a_single_tinted_tag_by_default() {
 fn notices_raised_while_reasoning_streams_are_visible_immediately() {
     let mut state = empty_session_state();
     let editor = Editor::default();
-    state.apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
-        kind: ReasoningKind::Summary,
-        text: "**Inspecting the request**".into(),
-    }));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
+            kind: ReasoningKind::Summary,
+            text: "**Inspecting the request**".into(),
+        }));
     let _ = build_frame(&mut state, &editor, 80, 20);
 
     state.notice("Could not paste image: the selected model does not accept image input.");
@@ -496,10 +504,12 @@ fn notices_raised_while_reasoning_streams_are_visible_immediately() {
 fn clicked_codex_reasoning_streams_the_paragraph_after_its_headline() {
     let mut state = empty_session_state();
     let editor = Editor::default();
-    state.apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
-        kind: ReasoningKind::Summary,
-        text: "**Inspecting the request**".into(),
-    }));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
+            kind: ReasoningKind::Summary,
+            text: "**Inspecting the request**".into(),
+        }));
 
     let (collapsed_frame, _) = build_frame(&mut state, &editor, 80, 20);
     let collapsed = markdown::strip_ansi(&collapsed_frame.join("\n"));
@@ -523,10 +533,12 @@ fn clicked_codex_reasoning_streams_the_paragraph_after_its_headline() {
     };
     assert!(super::state::handle_tool_click(&mut state, press, release));
 
-    state.apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
-        kind: ReasoningKind::Summary,
-        text: "\n\nChecking the files now.".into(),
-    }));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
+            kind: ReasoningKind::Summary,
+            text: "\n\nChecking the files now.".into(),
+        }));
     let (expanded_frame, _) = build_frame(&mut state, &editor, 80, 20);
     let expanded = markdown::strip_ansi(&expanded_frame.join("\n"));
     assert!(expanded.contains("Inspecting the request"));
@@ -713,8 +725,11 @@ fn reasoning_has_one_blank_line_on_each_side() {
 #[test]
 fn loading_state_appears_under_user_prompt_and_animates() {
     let mut state = ViewState {
-        transcript: Transcript::from_messages(&[crate::provider::Message::user("hello")]),
-        activity: "sending".into(),
+        chat: Chat {
+            transcript: Transcript::from_messages(&[crate::provider::Message::user("hello")]),
+            activity: "sending".into(),
+            ..Chat::test_default()
+        },
         ..ViewState::test_default()
     };
 
@@ -726,33 +741,40 @@ fn loading_state_appears_under_user_prompt_and_animates() {
     assert!(markdown::strip_ansi(&loading).contains("⠙ Waiting…"));
 
     // When assistant text arrives, loading state disappears
-    state.apply(Update::Transcript(TranscriptEvent::TextDelta(
-        "Hello!".into(),
-    )));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::TextDelta(
+            "Hello!".into(),
+        )));
     assert!(render_loading_state(&state, 80).is_none());
 }
 
 #[test]
 fn waiting_returns_when_a_visible_response_goes_quiet() {
     let mut state = overflow_state();
-    state.activity = "responding".into();
-    state.apply(Update::Transcript(TranscriptEvent::TextDelta(
-        "I'll check that.".into(),
-    )));
+    state.chat.activity = "responding".into();
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::TextDelta(
+            "I'll check that.".into(),
+        )));
     assert!(
         render_loading_state(&state, 80).is_none(),
         "fresh text is the feedback"
     );
 
     state
+        .chat
         .transcript
         .set_last_progress(std::time::Instant::now() - super::render::MODEL_STREAM_STALL);
     let loading = render_loading_state(&state, 80).expect("a quiet stream should show waiting");
     assert!(markdown::strip_ansi(&loading).contains("Waiting…"));
 
-    state.apply(Update::Transcript(TranscriptEvent::TextDelta(
-        " Still here.".into(),
-    )));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::TextDelta(
+            " Still here.".into(),
+        )));
     assert!(
         render_loading_state(&state, 80).is_none(),
         "a new delta hides the spinner again"
@@ -762,12 +784,15 @@ fn waiting_returns_when_a_visible_response_goes_quiet() {
 #[test]
 fn quiet_reasoning_keeps_only_the_thinking_spinner() {
     let mut state = overflow_state();
-    state.apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
-        kind: ReasoningKind::Summary,
-        text: "Inspecting the request".into(),
-    }));
-    assert_eq!(state.activity, "reasoning");
     state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
+            kind: ReasoningKind::Summary,
+            text: "Inspecting the request".into(),
+        }));
+    assert_eq!(state.chat.activity, "reasoning");
+    state
+        .chat
         .transcript
         .set_last_progress(std::time::Instant::now() - super::render::MODEL_STREAM_STALL);
     assert!(
@@ -775,7 +800,7 @@ fn quiet_reasoning_keeps_only_the_thinking_spinner() {
         "the live thinking tag already animates between summary bursts"
     );
 
-    state.apply(Update::Retrying {
+    state.chat.apply(Update::Retrying {
         attempt: 1,
         delay_ms: 1000,
         error: "stream stalled".into(),
@@ -787,18 +812,19 @@ fn quiet_reasoning_keeps_only_the_thinking_spinner() {
 #[test]
 fn stalled_waiting_counts_the_quiet_time_from_the_left_edge() {
     let mut state = overflow_state();
-    state.transcript.push_user("hello".into());
-    state.activity = "sending".into();
+    state.chat.transcript.push_user("hello".into());
+    state.chat.activity = "sending".into();
     let fresh = markdown::strip_ansi(&render_loading_state(&state, 80).expect("waiting"));
     assert_eq!(fresh.trim_end(), "⠋ Waiting…", "no timer before a stall");
 
     state
+        .chat
         .transcript
         .set_last_progress(std::time::Instant::now() - std::time::Duration::from_secs(12));
     let stalled = markdown::strip_ansi(&render_loading_state(&state, 80).expect("waiting"));
     assert_eq!(stalled.trim_end(), "⠋ Waiting… 12s");
 
-    state.apply(Update::Retrying {
+    state.chat.apply(Update::Retrying {
         attempt: 1,
         delay_ms: 1000,
         error: "stream stalled".into(),
@@ -811,10 +837,11 @@ fn stalled_waiting_counts_the_quiet_time_from_the_left_edge() {
 fn a_turn_without_a_typed_message_starts_with_a_fresh_quiet_timer() {
     let mut state = overflow_state();
     state
+        .chat
         .transcript
         .set_last_progress(std::time::Instant::now() - std::time::Duration::from_secs(300));
 
-    state.begin_turn("sending");
+    state.chat.begin_turn("sending");
 
     let loading = render_loading_state(&state, 80).map(|line| markdown::strip_ansi(&line));
     assert!(
@@ -826,10 +853,12 @@ fn a_turn_without_a_typed_message_starts_with_a_fresh_quiet_timer() {
 #[test]
 fn quiet_thinking_is_not_reported_as_a_stall() {
     let mut state = overflow_state();
-    state.apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
-        kind: ReasoningKind::Summary,
-        text: "Inspecting the request".into(),
-    }));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
+            kind: ReasoningKind::Summary,
+            text: "Inspecting the request".into(),
+        }));
     let editor = Editor::default();
     let tag_row = |state: &mut ViewState| {
         let (frame, _) = build_frame(state, &editor, 60, 12);
@@ -840,6 +869,7 @@ fn quiet_thinking_is_not_reported_as_a_stall() {
             .expect("thinking tag on screen")
     };
     state
+        .chat
         .transcript
         .set_last_progress(std::time::Instant::now() - std::time::Duration::from_secs(75));
     assert_eq!(tag_row(&mut state).trim_end(), "⠋ Thinking");
@@ -848,34 +878,43 @@ fn quiet_thinking_is_not_reported_as_a_stall() {
 #[test]
 fn loading_state_persists_during_hidden_reasoning_and_after_finished_tools() {
     let mut state = ViewState {
-        transcript: Transcript::from_messages(&[crate::provider::Message::user("hello")]),
-        hide_reasoning: true,
-        activity: "sending".into(),
+        chat: Chat {
+            transcript: Transcript::from_messages(&[crate::provider::Message::user("hello")]),
+            hide_reasoning: true,
+            activity: "sending".into(),
+            ..Chat::test_default()
+        },
         ..ViewState::test_default()
     };
 
     // Hidden reasoning delta arrives: loading state stays visible
-    state.apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
-        kind: ReasoningKind::Full,
-        text: "private thought".into(),
-    }));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
+            kind: ReasoningKind::Full,
+            text: "private thought".into(),
+        }));
     assert!(render_loading_state(&state, 80).is_some());
 
     // Tool starts running: loading indicator is hidden while tool is active
-    state.apply(Update::Transcript(TranscriptEvent::ToolStart {
-        name: "shell".into(),
-        args: "{}".into(),
-    }));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::ToolStart {
+            name: "shell".into(),
+            args: "{}".into(),
+        }));
     assert!(render_loading_state(&state, 80).is_none());
 
     // Tool finishes: loading indicator appears again while the next request is in flight
-    state.apply(Update::Transcript(TranscriptEvent::ToolEnd {
-        name: "shell".into(),
-        output: "done".into(),
-        images: Vec::new(),
-        is_error: false,
-    }));
-    assert_eq!(state.activity, "sending");
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::ToolEnd {
+            name: "shell".into(),
+            output: "done".into(),
+            images: Vec::new(),
+            is_error: false,
+        }));
+    assert_eq!(state.chat.activity, "sending");
     let loading = render_loading_state(&state, 80).expect("waiting after tools");
     assert!(markdown::strip_ansi(&loading).contains("Waiting…"));
 }
@@ -883,7 +922,7 @@ fn loading_state_persists_during_hidden_reasoning_and_after_finished_tools() {
 #[test]
 fn compacting_state_stays_visible_after_assistant_text() {
     let mut state = overflow_state();
-    state.apply(Update::Compacting);
+    state.chat.apply(Update::Compacting);
 
     let loading = render_loading_state(&state, 80)
         .expect("compaction should remain visible after assistant text");
@@ -893,17 +932,21 @@ fn compacting_state_stays_visible_after_assistant_text() {
 #[test]
 fn preparing_file_tool_stays_visible_after_assistant_text() {
     let mut state = overflow_state();
-    state.apply(Update::from_event(crate::agent::TurnEvent::ToolPreparing {
-        name: "write_file",
-    }));
+    state
+        .chat
+        .apply(Update::from_event(crate::agent::TurnEvent::ToolPreparing {
+            name: "write_file",
+        }));
 
     let loading = render_loading_state(&state, 80)
         .expect("tool preparation should remain visible after assistant text");
     assert!(markdown::strip_ansi(&loading).contains("Preparing write…"));
 
-    state.apply(Update::from_event(crate::agent::TurnEvent::ToolPreparing {
-        name: "edit_file",
-    }));
+    state
+        .chat
+        .apply(Update::from_event(crate::agent::TurnEvent::ToolPreparing {
+            name: "edit_file",
+        }));
     let loading = render_loading_state(&state, 80)
         .expect("edit preparation should remain visible after assistant text");
     assert!(markdown::strip_ansi(&loading).contains("Preparing edit…"));
@@ -912,17 +955,21 @@ fn preparing_file_tool_stays_visible_after_assistant_text() {
 #[test]
 fn skill_loading_uses_a_specific_activity_label() {
     let mut state = overflow_state();
-    state.apply(Update::from_event(crate::agent::TurnEvent::ToolPreparing {
-        name: "read_skill",
-    }));
+    state
+        .chat
+        .apply(Update::from_event(crate::agent::TurnEvent::ToolPreparing {
+            name: "read_skill",
+        }));
     let preparing = render_loading_state(&state, 80).expect("skill preparation should be visible");
     assert!(markdown::strip_ansi(&preparing).contains("Loading skill…"));
 
-    state.apply(Update::Transcript(TranscriptEvent::ToolStart {
-        name: "read_skill".into(),
-        args: r#"{"name":"rust"}"#.into(),
-    }));
-    assert_eq!(state.activity, "loading skill");
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::ToolStart {
+            name: "read_skill".into(),
+            args: r#"{"name":"rust"}"#.into(),
+        }));
+    assert_eq!(state.chat.activity, "loading skill");
 }
 
 #[test]
@@ -936,7 +983,7 @@ fn loading_state_ignores_status_activity() {
         "no queued messages",
         "change queued until the active response finishes",
     ] {
-        state.activity = activity.into();
+        state.chat.activity = activity.into();
         assert!(
             render_loading_state(&state, 80).is_none(),
             "status {activity:?} should not show a spinner"
@@ -951,7 +998,10 @@ fn overflow_state() -> ViewState {
         })
         .collect::<Vec<_>>();
     ViewState {
-        transcript: Transcript::from_messages(&messages),
+        chat: Chat {
+            transcript: Transcript::from_messages(&messages),
+            ..Chat::test_default()
+        },
         ..ViewState::test_default()
     }
 }
@@ -996,17 +1046,20 @@ fn scroll_rail_draws_a_minimum_size_thumb_over_a_thin_track() {
 #[test]
 fn scroll_rail_sits_beside_reasoning_without_covering_its_text() {
     let mut state = overflow_state();
-    state.apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
-        kind: ReasoningKind::Full,
-        text: "r".repeat(200),
-    }));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::ReasoningDelta {
+            kind: ReasoningKind::Full,
+            text: "r".repeat(200),
+        }));
     let index = state
+        .chat
         .transcript
         .entries()
         .iter()
         .position(|entry| matches!(entry, Entry::Reasoning { .. }))
         .expect("reasoning entry");
-    state.transcript.set_entry_expanded(index, true);
+    state.chat.transcript.set_entry_expanded(index, true);
     let editor = Editor::default();
 
     let (with_thumb, _) = build_frame(&mut state, &editor, 40, 12);
@@ -1030,17 +1083,21 @@ fn scroll_rail_sits_beside_reasoning_without_covering_its_text() {
 #[test]
 fn scroll_rail_keeps_tool_panel_backgrounds_out_of_its_column() {
     let mut state = overflow_state();
-    state.apply(Update::Transcript(TranscriptEvent::ToolStart {
-        name: "shell".into(),
-        args: r#"{"command":"printf tool-output"}"#.into(),
-    }));
-    state.apply(Update::Transcript(TranscriptEvent::ToolEnd {
-        name: "shell".into(),
-        output: "tool-output".into(),
-        images: Vec::new(),
-        is_error: false,
-    }));
-    state.activity.clear();
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::ToolStart {
+            name: "shell".into(),
+            args: r#"{"command":"printf tool-output"}"#.into(),
+        }));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::ToolEnd {
+            name: "shell".into(),
+            output: "tool-output".into(),
+            images: Vec::new(),
+            is_error: false,
+        }));
+    state.chat.activity.clear();
     let editor = Editor::default();
 
     let (with_thumb, _) = build_frame(&mut state, &editor, 40, 12);
@@ -1121,20 +1178,20 @@ fn scroll_bar_thumb_tracks_the_viewport_position() {
 fn search_hit_scrolls_to_the_start_of_the_block() {
     let body = format!("unique-hit\n{}", "later line\n".repeat(40));
     let mut state = overflow_state();
-    state.transcript = Transcript::from_messages(&[
+    state.chat.transcript = Transcript::from_messages(&[
         crate::provider::Message::assistant(body, Vec::new()),
         crate::provider::Message::assistant("tail-marker".into(), Vec::new()),
     ]);
     state.scroll_bar_enabled = false;
     state.show_scroll_bar = false;
     state.scroll_offset = 0;
-    state.transcript.open_search();
+    state.chat.transcript.open_search();
     for character in "unique-hit".chars() {
-        state.transcript.search_push(character);
+        state.chat.transcript.search_push(character);
     }
     let mut found = false;
     for _ in 0..100 {
-        if advance_ticks(&mut state) && state.transcript.search_position().is_some() {
+        if advance_ticks(&mut state) && state.chat.transcript.search_position().is_some() {
             found = true;
             break;
         }
@@ -1158,7 +1215,7 @@ fn search_hit_scrolls_to_the_start_of_the_block() {
 fn scroll_rail_wraps_text_before_the_last_column() {
     let mut state = overflow_state();
     let content = format!("{}Z{}", "a".repeat(39), "b".repeat(400));
-    state.transcript =
+    state.chat.transcript =
         Transcript::from_messages(&[crate::provider::Message::assistant(content, Vec::new())]);
     state.scroll_offset = usize::MAX;
     let editor = Editor::default();
@@ -1191,7 +1248,7 @@ fn scroll_bar_stays_in_the_last_column_beside_tables_with_wide_glyphs() {
         More content below the table so the transcript overflows.\n\n\
         Another paragraph that keeps the scroll bar visible.";
     let mut state = overflow_state();
-    state.transcript = Transcript::from_messages(&[crate::provider::Message::assistant(
+    state.chat.transcript = Transcript::from_messages(&[crate::provider::Message::assistant(
         content.into(),
         Vec::new(),
     )]);
@@ -1237,7 +1294,7 @@ fn auto_hiding_scroll_bar_keeps_the_scrolled_transcript_stationary() {
     let content = (0..400)
         .map(|index| char::from(b'a' + (index % 26) as u8))
         .collect::<String>();
-    state.transcript =
+    state.chat.transcript =
         Transcript::from_messages(&[crate::provider::Message::assistant(content, Vec::new())]);
     state.scroll_bar_auto_hide = true;
     state.scroll_bar_idle_ticks = super::state::SCROLL_BAR_AUTO_HIDE_TICKS - 1;
@@ -1270,10 +1327,13 @@ fn auto_hiding_scroll_bar_keeps_the_scrolled_transcript_stationary() {
 #[test]
 fn scroll_bar_is_absent_when_content_fits_the_transcript() {
     let mut state = ViewState {
-        transcript: Transcript::from_messages(&[crate::provider::Message::assistant(
-            "short".into(),
-            Vec::new(),
-        )]),
+        chat: Chat {
+            transcript: Transcript::from_messages(&[crate::provider::Message::assistant(
+                "short".into(),
+                Vec::new(),
+            )]),
+            ..Chat::test_default()
+        },
         ..ViewState::test_default()
     };
     let editor = Editor::default();
@@ -1359,16 +1419,20 @@ fn reconstructed_deferred_follow_up_replaces_frozen_cache_entries() {
         crate::provider::Message::assistant("initial answer".into(), Vec::new()),
     ];
     let mut state = overflow_state();
-    state.transcript = Transcript::from_messages(&initial_messages);
+    state.chat.transcript = Transcript::from_messages(&initial_messages);
     state.render_cache = RenderCache::default();
-    state.apply(Update::Transcript(TranscriptEvent::TextDelta(
-        "stale follow-up".into(),
-    )));
-    state.apply(Update::Transcript(TranscriptEvent::AssistantDone));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::TextDelta(
+            "stale follow-up".into(),
+        )));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::AssistantDone));
     let cached =
         state
             .render_cache
-            .get_or_render(&state.transcript, false, false, UiColor::WHITE, 80);
+            .get_or_render(&state.chat.transcript, false, false, UiColor::WHITE, 80);
     assert!(cached.iter().any(|line| line.contains("stale follow-up")));
 
     let rebuilt_messages = [
@@ -1387,7 +1451,7 @@ fn reconstructed_deferred_follow_up_replaces_frozen_cache_entries() {
 
     let rendered = state
         .render_cache
-        .get_or_render(&state.transcript, false, false, UiColor::WHITE, 80)
+        .get_or_render(&state.chat.transcript, false, false, UiColor::WHITE, 80)
         .join("\n");
     let plain = markdown::strip_ansi(&rendered);
     assert!(
@@ -1602,8 +1666,8 @@ fn mention_menu_lists_matching_files_below_the_input_box() {
 #[test]
 fn status_bar_shows_a_live_turn_timer_next_to_the_activity() {
     let mut state = empty_session_state();
-    state.activity = "running tool".into();
-    state.turn_started = Some(std::time::Instant::now() - std::time::Duration::from_secs(95));
+    state.chat.activity = "running tool".into();
+    state.chat.turn_started = Some(std::time::Instant::now() - std::time::Duration::from_secs(95));
     let editor = Editor::default();
     let (frame, _) = build_frame(&mut state, &editor, 80, 24);
     let plain = markdown::strip_ansi(&frame.join("\n"));
@@ -1620,7 +1684,7 @@ fn status_bar_shows_a_live_turn_timer_next_to_the_activity() {
         "token usage should stay compact; got:\n{plain}"
     );
 
-    state.turn_started = None;
+    state.chat.turn_started = None;
     let (frame, _) = build_frame(&mut state, &editor, 80, 24);
     let plain = markdown::strip_ansi(&frame.join("\n"));
     assert!(!plain.contains("1m 35s"));
@@ -1629,15 +1693,15 @@ fn status_bar_shows_a_live_turn_timer_next_to_the_activity() {
 #[test]
 fn status_bar_previews_running_and_paused_goals() {
     let mut state = empty_session_state();
-    state.active_goal = Some("ship the persistent goal implementation".into());
-    state.goal_running = true;
+    state.chat.active_goal = Some("ship the persistent goal implementation".into());
+    state.chat.goal_running = true;
     let editor = Editor::default();
 
     let (frame, _) = build_frame(&mut state, &editor, 100, 24);
     let status = markdown::strip_ansi(frame.last().expect("status bar"));
     assert!(status.contains("goal: ship the persistent goal"));
 
-    state.goal_running = false;
+    state.chat.goal_running = false;
     let (frame, _) = build_frame(&mut state, &editor, 100, 24);
     let status = markdown::strip_ansi(frame.last().expect("status bar"));
     assert!(status.contains("goal paused: ship the persistent goal"));
@@ -1646,9 +1710,9 @@ fn status_bar_previews_running_and_paused_goals() {
 #[test]
 fn running_subagents_move_from_the_status_bar_to_the_activity_strip() {
     let mut state = empty_session_state();
-    state.reasoning_effort = Some("medium".into());
-    state.context_tokens = 42_679;
-    state.context_window = 272_000;
+    state.chat.reasoning_effort = Some("medium".into());
+    state.chat.context_tokens = 42_679;
+    state.chat.context_window = 272_000;
     let mut snapshot = crate::subagent::SubagentSnapshot::new(
         crate::subagent::SubagentId::new(1),
         "LucidOtter".into(),
@@ -1700,7 +1764,7 @@ fn running_subagents_move_from_the_status_bar_to_the_activity_strip() {
 #[test]
 fn status_bar_respects_order_formats_labels_and_separator() {
     let mut state = empty_session_state();
-    state.model = "omlx:local-model".into();
+    state.chat.model = "omlx:local-model".into();
     state.status_bar = crate::config::StatusBarConfig {
         style: crate::config::StatusBarStyle::Plain,
         separator: " | ".into(),
@@ -1725,8 +1789,8 @@ fn status_bar_respects_order_formats_labels_and_separator() {
             },
         ],
     };
-    state.context_tokens = 15;
-    state.context_window = 100;
+    state.chat.context_tokens = 15;
+    state.chat.context_window = 100;
 
     let status = super::status_bar::render(&state, 80).expect("items should produce a row");
     let plain = markdown::strip_ansi(&status);
@@ -1744,8 +1808,8 @@ fn status_bar_respects_order_formats_labels_and_separator() {
 #[test]
 fn status_bar_formats_context_and_uses_always_fallbacks() {
     let mut state = empty_session_state();
-    state.context_tokens = 42_679;
-    state.context_window = 272_000;
+    state.chat.context_tokens = 42_679;
+    state.chat.context_window = 272_000;
     let context = |format| crate::config::StatusBarItemConfig {
         kind: crate::config::StatusBarKind::Context,
         format,
@@ -1802,8 +1866,8 @@ fn status_bar_formats_context_and_uses_always_fallbacks() {
 #[test]
 fn status_bar_goal_formats_and_custom_labels_keep_runtime_state() {
     let mut state = empty_session_state();
-    state.active_goal = Some("finish the status bar".into());
-    state.goal_running = false;
+    state.chat.active_goal = Some("finish the status bar".into());
+    state.chat.goal_running = false;
     state.status_bar.items = vec![crate::config::StatusBarItemConfig {
         kind: crate::config::StatusBarKind::Goal,
         format: crate::config::StatusBarFormat::Compact,
@@ -1830,7 +1894,7 @@ fn status_bar_clips_unicode_at_the_right_edge_without_splitting_columns() {
     use unicode_width::UnicodeWidthStr;
 
     let mut state = empty_session_state();
-    state.model = "provider:模型模型模型".into();
+    state.chat.model = "provider:模型模型模型".into();
     state.status_bar = crate::config::StatusBarConfig {
         style: crate::config::StatusBarStyle::Plain,
         separator: "界".into(),
@@ -2058,11 +2122,11 @@ fn ready_plan_actions_replace_the_composer_without_covering_the_plan() {
     let mut state = empty_session_state();
     let mut editor = Editor::default();
     editor.paste("keep this editor draft");
-    state.transcript = Transcript::from_messages(&[crate::provider::Message::assistant(
+    state.chat.transcript = Transcript::from_messages(&[crate::provider::Message::assistant(
         "## Ready plan\n\n1. Keep this plan visible.".into(),
         Vec::new(),
     )]);
-    state.active_plan = Some("## Ready plan".into());
+    state.chat.active_plan = Some("## Ready plan".into());
     state.picker = Some(super::commands::plan_handoff_picker());
 
     let (handoff_frame, cursor) = build_frame(&mut state, &editor, 64, 16);
@@ -2093,7 +2157,7 @@ fn plan_phases_label_the_composer_border() {
     use crate::agent::PlanPhase;
 
     let mut state = empty_session_state();
-    state.turn_started = Some(std::time::Instant::now());
+    state.chat.turn_started = Some(std::time::Instant::now());
     let label = |state: &mut ViewState| {
         let (frame, _) = build_frame(state, &Editor::default(), 40, 10);
         markdown::strip_ansi(&frame.join("\n"))
@@ -2104,14 +2168,14 @@ fn plan_phases_label_the_composer_border() {
         (PlanPhase::Revising, "Revising plan"),
         (PlanPhase::Implementing, "Implementing plan"),
     ] {
-        state.plan_phase = Some(phase);
+        state.chat.plan_phase = Some(phase);
         assert!(label(&mut state).contains(expected), "{expected}");
     }
 
     // A normal turn beside a paused draft or a ready plan has no plan label.
-    state.plan_phase = None;
-    state.plan_draft = true;
-    state.active_plan = Some("ready".into());
+    state.chat.plan_phase = None;
+    state.chat.plan_draft = true;
+    state.chat.active_plan = Some("ready".into());
     let normal = label(&mut state);
     for stale in [
         "Planning",
@@ -2207,7 +2271,7 @@ fn narrow_empty_session_falls_back_to_the_yawl_name() {
 #[test]
 fn conversation_hides_the_welcome_banner() {
     let mut state = empty_session_state();
-    state.transcript = Transcript::from_messages(&[crate::provider::Message::assistant(
+    state.chat.transcript = Transcript::from_messages(&[crate::provider::Message::assistant(
         "hello".into(),
         Vec::new(),
     )]);
@@ -2308,16 +2372,20 @@ fn light_theme_keeps_a_white_accent_and_tool_cards_readable() {
     super::theme::use_light(true);
     let mut state = overflow_state();
     state.accent_color = UiColor::WHITE;
-    state.apply(Update::Transcript(TranscriptEvent::ToolStart {
-        name: "shell".into(),
-        args: r#"{"command":"ls"}"#.into(),
-    }));
-    state.apply(Update::Transcript(TranscriptEvent::ToolEnd {
-        name: "shell".into(),
-        output: "a.txt".into(),
-        images: Vec::new(),
-        is_error: false,
-    }));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::ToolStart {
+            name: "shell".into(),
+            args: r#"{"command":"ls"}"#.into(),
+        }));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::ToolEnd {
+            name: "shell".into(),
+            output: "a.txt".into(),
+            images: Vec::new(),
+            is_error: false,
+        }));
     let (frame, _) = build_frame(&mut state, &Editor::default(), 60, 16);
     let joined = frame.join("\n");
     super::theme::use_light(false);
@@ -2400,7 +2468,7 @@ fn rendered_tool_rows_map_to_their_entries_for_click_to_expand() {
     use crate::provider::{Message, ToolCall};
 
     let mut state = empty_session_state();
-    state.transcript = Transcript::from_messages(&[
+    state.chat.transcript = Transcript::from_messages(&[
         Message::assistant(
             String::new(),
             vec![
@@ -2448,8 +2516,18 @@ fn rendered_tool_rows_map_to_their_entries_for_click_to_expand() {
         row: first_row,
     };
     assert!(super::state::handle_tool_click(&mut state, press, release));
-    assert!(state.transcript.entry_expanded(0, state.tools_expanded));
-    assert!(!state.transcript.entry_expanded(1, state.tools_expanded));
+    assert!(
+        state
+            .chat
+            .transcript
+            .entry_expanded(0, state.tools_expanded)
+    );
+    assert!(
+        !state
+            .chat
+            .transcript
+            .entry_expanded(1, state.tools_expanded)
+    );
 }
 
 #[test]
@@ -2463,7 +2541,7 @@ fn clicking_the_thinking_tag_toggles_but_the_traces_stay_inert() {
     });
     assistant.set_reasoning_durations_ms(&[Some(900)]);
     let mut state = empty_session_state();
-    state.transcript = Transcript::from_messages(&[assistant]);
+    state.chat.transcript = Transcript::from_messages(&[assistant]);
     let editor = Editor::default();
     let (frame, _) = build_frame(&mut state, &editor, 40, 12);
     assert!(
@@ -2500,7 +2578,7 @@ fn clicking_the_thinking_tag_toggles_but_the_traces_stay_inert() {
         click(&mut state, tag_row),
         "clicking the tag expands the block"
     );
-    assert!(state.transcript.entry_expanded(0, false));
+    assert!(state.chat.transcript.entry_expanded(0, false));
 
     let (expanded_frame, _) = build_frame(&mut state, &editor, 40, 24);
     let plain = markdown::strip_ansi(&expanded_frame.join("\n"));
@@ -2512,14 +2590,17 @@ fn clicking_the_thinking_tag_toggles_but_the_traces_stay_inert() {
         !click(&mut state, content_row),
         "clicking the reasoning traces must not toggle"
     );
-    assert!(state.transcript.entry_expanded(0, false), "still expanded");
+    assert!(
+        state.chat.transcript.entry_expanded(0, false),
+        "still expanded"
+    );
 
     let tag_row = row_of(&state, true).expect("thinking tag row");
     assert!(
         click(&mut state, tag_row),
         "clicking the tag again collapses it"
     );
-    assert!(!state.transcript.entry_expanded(0, false));
+    assert!(!state.chat.transcript.entry_expanded(0, false));
 }
 
 fn transcript_rows(frame: &[String], rows: usize) -> Vec<String> {
@@ -2536,9 +2617,11 @@ fn scrolled_up_view_stays_put_while_output_streams() {
     state.scroll_offset = 6;
     let (before, _) = build_frame(&mut state, &editor, 40, 16);
     for index in 0..8 {
-        state.apply(Update::Transcript(TranscriptEvent::TextDelta(format!(
-            "streamed {index}\n\n"
-        ))));
+        state
+            .chat
+            .apply(Update::Transcript(TranscriptEvent::TextDelta(format!(
+                "streamed {index}\n\n"
+            ))));
         let (after, _) = build_frame(&mut state, &editor, 40, 16);
         // The rows above the jump button are unchanged.
         assert_eq!(transcript_rows(&before, 8), transcript_rows(&after, 8));
@@ -2551,9 +2634,11 @@ fn view_at_the_bottom_keeps_following_output() {
     let mut state = overflow_state();
     let editor = Editor::default();
     build_frame(&mut state, &editor, 40, 16);
-    state.apply(Update::Transcript(TranscriptEvent::TextDelta(
-        "newest streamed text".into(),
-    )));
+    state
+        .chat
+        .apply(Update::Transcript(TranscriptEvent::TextDelta(
+            "newest streamed text".into(),
+        )));
     let (frame, _) = build_frame(&mut state, &editor, 40, 16);
     assert_eq!(state.scroll_offset, 0);
     assert!(
@@ -2614,8 +2699,8 @@ fn jump_button_appears_when_scrolled_up_and_returns_to_the_bottom() {
     ));
 
     // Views without the transcript drop the hit area.
-    state.transcript.focus();
-    state.transcript.open_viewer();
+    state.chat.transcript.focus();
+    state.chat.transcript.open_viewer();
     build_frame(&mut state, &editor, 40, 16);
     assert!(state.follow.button.is_none());
 }
@@ -2721,8 +2806,8 @@ fn jump_button_highlights_under_the_pointer() {
     assert!(!super::state::clear_jump_pointer(&mut state));
 
     state.follow.pointer = Some((button.left, button.top));
-    state.transcript.focus();
-    state.transcript.open_viewer();
+    state.chat.transcript.focus();
+    state.chat.transcript.open_viewer();
     build_frame(&mut state, &editor, 40, 16);
     assert!(state.follow.pointer.is_none());
     assert!(state.follow.button.is_none());
@@ -2734,7 +2819,7 @@ fn background_warnings_do_not_yank_a_scrolled_up_view() {
     let editor = Editor::default();
     state.scroll_offset = 5;
     build_frame(&mut state, &editor, 40, 16);
-    state.apply(Update::Warning("provider warning".into()));
+    state.chat.apply(Update::Warning("provider warning".into()));
     build_frame(&mut state, &editor, 40, 16);
     assert!(state.scroll_offset > 5);
 }

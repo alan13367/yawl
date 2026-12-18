@@ -554,9 +554,12 @@ pub(super) fn open_dashboard(state: &mut ViewState) {
     state.picker = None;
     state.subagent_view = None;
     state.process_view = None;
-    state.transcript.blur();
+    state.chat.transcript.blur();
     state.scroll_offset = 0;
-    jobs::start(state, "Opening git…", operations::open_dashboard);
+    let work_dir = state.work_dir.clone();
+    jobs::start(state, "Opening git…", move |state| {
+        operations::open_dashboard(state, &work_dir);
+    });
 }
 
 pub(super) fn refresh(state: &mut ViewState) {

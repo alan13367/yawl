@@ -65,7 +65,7 @@ impl CacheSlot {
 
     fn update(
         &mut self,
-        transcript: &super::super::transcript::Transcript,
+        transcript: &crate::chat::Transcript,
         tools_expanded: bool,
         hide_reasoning: bool,
         labels: &[SubagentLabel],
@@ -246,7 +246,7 @@ impl RenderCache {
 
     pub(super) fn get_or_render_slot<'a>(
         &'a mut self,
-        transcript: &super::super::transcript::Transcript,
+        transcript: &crate::chat::Transcript,
         settings: RenderSettings,
         labels: &[SubagentLabel],
         spinner_tick: usize,
@@ -279,7 +279,7 @@ impl RenderCache {
     #[cfg(test)]
     pub(in crate::tui) fn get_or_render(
         &mut self,
-        transcript: &super::super::transcript::Transcript,
+        transcript: &crate::chat::Transcript,
         tools_expanded: bool,
         hide_reasoning: bool,
         accent_color: UiColor,

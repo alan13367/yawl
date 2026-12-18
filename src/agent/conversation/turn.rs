@@ -997,6 +997,7 @@ impl Conversation {
     fn system_prompt(&self, registry: &Registry, goal: bool, init: bool) -> String {
         match &self.child {
             None => crate::prompt::build_system_prompt(
+                &self.config.work_dir,
                 &self.config.home_dir,
                 registry.has_subagent_tools(),
                 self.print_mode,
@@ -1011,6 +1012,7 @@ impl Conversation {
                 },
             ),
             Some(_) => crate::prompt::build_subagent_system_prompt(
+                &self.config.work_dir,
                 &self.config.home_dir,
                 self.role_fragment(),
                 registry.restriction_summary().as_deref(),

@@ -60,8 +60,9 @@ pub(super) fn apply_reasoning_effort(
         state.notice(format!("Could not save reasoning effort: {error}"));
         return;
     }
-    state.reasoning_effort = effort;
+    state.chat.reasoning_effort = effort;
     let label = state
+        .chat
         .reasoning_effort
         .as_deref()
         .unwrap_or("provider default");
@@ -69,11 +70,11 @@ pub(super) fn apply_reasoning_effort(
 }
 
 pub(in crate::tui) fn refresh_model_selection(agent: &Agent, state: &mut ViewState) {
-    state.model = agent.model().to_string();
-    state.reasoning_effort =
+    state.chat.model = agent.model().to_string();
+    state.chat.reasoning_effort =
         crate::model::effective_reasoning_effort(agent.config(), agent.model()).map(str::to_string);
-    state.context_window = agent.context_window();
-    state.context_tokens = 0;
+    state.chat.context_window = agent.context_window();
+    state.chat.context_tokens = 0;
 }
 
 pub(super) fn interface_location(item: SettingsItem) -> SettingsLocation {
@@ -334,15 +335,15 @@ pub(in crate::tui) fn apply_config_change(
     );
     match agent.change_global_config(change) {
         Ok(effect) => {
-            state.model = agent.model().to_string();
-            state.reasoning_effort =
+            state.chat.model = agent.model().to_string();
+            state.chat.reasoning_effort =
                 crate::model::effective_reasoning_effort(agent.config(), agent.model())
                     .map(str::to_string);
             sync_display_settings(agent.config(), state);
             if color_change {
                 state.commit_color_preview();
             }
-            state.context_window = agent.context_window();
+            state.chat.context_window = agent.context_window();
             notice_config_effect(agent.config(), effect, state);
             true
         }
@@ -359,7 +360,7 @@ pub(in crate::tui) fn apply_config_change(
 /// Mirrors the display settings in `config` into the view and applies its
 /// theme, whether the change was made while idle or during a turn.
 pub(in crate::tui) fn sync_display_settings(config: &Config, state: &mut ViewState) {
-    state.hide_reasoning = config.hide_reasoning;
+    state.chat.hide_reasoning = config.hide_reasoning;
     state.accent_color = config.accent_color;
     state.selection_color = config.effective_selection_color();
     state.status_bar = config.status_bar.clone();
@@ -383,7 +384,7 @@ pub(in crate::tui) fn notice_config_effect(
         ConfigChangeEffect::Overridden => state.notice(format!(
             "Saved to `{}`, but project settings in `{}` remain effective.",
             config.global_config_path().display(),
-            config.project_config_path().display()
+            config.shown_project_config_path().display()
         )),
         ConfigChangeEffect::SkillDirectoryNotConfigured(path) => state.notice(format!(
             "Skill directory `{}` is not configured.",
@@ -518,7 +519,7 @@ pub(in crate::tui) fn show_settings(agent: &Agent, state: &mut ViewState) {
 }
 
 pub(in crate::tui) fn show_usage(state: &mut ViewState) {
-    let main = state.usage;
+    let main = state.chat.usage;
     let children = state.subagent_manager.total_child_usage();
     let mut text = String::from("Token usage\n\nMain conversation\n");
     append_usage_summary(&mut text, main);

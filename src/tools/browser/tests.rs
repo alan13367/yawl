@@ -36,7 +36,7 @@ impl Fixture {
         if let Some(open) = args["open"].as_str() {
             args["open"] = self.root.join(open).to_str().unwrap().into();
         }
-        execute(Some(&self.browser), &self.kept, &args, true)
+        execute(Some(&self.browser), &self.kept, &args, &self.root, true)
     }
 
     /// Runs steps that must succeed and returns the report.
@@ -536,7 +536,7 @@ fn small_models_get_an_answer_to_what_they_tend_to_send() {
     assert_eq!(page.0, format!("{}/about.html", site::ORIGIN));
     // A model without image input reads the page instead.
     let args = json!({"open": "", "steps": [{"screenshot": "viewport", "text": ""}]});
-    let outcome = execute(Some(&site.browser), &site.kept, &args, false);
+    let outcome = execute(Some(&site.browser), &site.kept, &args, &site.root, false);
     assert!(outcome.images.is_empty());
     assert!(
         outcome

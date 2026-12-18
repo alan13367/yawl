@@ -9,7 +9,7 @@ use crate::agent::Agent;
 use crate::tools::exec::OutputKind;
 use crate::tools::user_command;
 
-use super::state::Update;
+use super::Update;
 
 /// Runs `script` and records it. Output goes to `progress` as it arrives.
 /// `Ok` carries a warning when the run's `/undo` checkpoint failed; `Err`
@@ -20,6 +20,7 @@ pub(super) fn run(
     progress: &Sender<Update>,
 ) -> Result<Option<String>, String> {
     let output_dir = agent.config().home_dir.join("artifacts/tool-output");
+    let work_dir = agent.config().work_dir.clone();
     let streams = Mutex::new(Streams::default());
     let live = progress.clone();
     let on_output = Arc::new(move |kind: OutputKind, bytes: &[u8]| {
@@ -32,7 +33,13 @@ pub(super) fn run(
         }
     });
     let output = crate::cancellation::scope(&agent.cancellation_token(), || {
-        user_command::run(script, user_command::TIMEOUT, &output_dir, on_output)
+        user_command::run(
+            script,
+            &work_dir,
+            user_command::TIMEOUT,
+            &output_dir,
+            on_output,
+        )
     })
     .map_err(|error| format!("Could not start the shell: {error}"))?;
     agent

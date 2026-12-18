@@ -26,12 +26,7 @@ pub struct Agent {
 impl Agent {
     pub fn new(config: Config, model: String, session: Session) -> Self {
         Self {
-            conversation: Conversation::persistent(
-                config,
-                model,
-                session,
-                crate::config::working_dir(),
-            ),
+            conversation: Conversation::persistent(config, model, session),
         }
     }
 

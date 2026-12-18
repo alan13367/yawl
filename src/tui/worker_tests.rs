@@ -92,12 +92,12 @@ fn display_settings_apply_during_an_active_turn() {
         project_dir: root.join("project/.yawl"),
         ..Config::test_default()
     };
-    state.model = "openai-codex:gpt-5.4".into();
-    let notices_before = state.transcript.entries().len();
+    state.chat.model = "openai-codex:gpt-5.4".into();
+    let notices_before = state.chat.transcript.entries().len();
     worker::set_reasoning_while_busy(&mut config, &mut state, "HIGH");
-    assert_eq!(state.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(state.chat.reasoning_effort.as_deref(), Some("high"));
     assert_eq!(config.reasoning_effort.as_deref(), Some("high"));
-    assert_eq!(state.transcript.entries().len(), notices_before);
+    assert_eq!(state.chat.transcript.entries().len(), notices_before);
     activate_picker_action_while_busy(
         &mut state,
         PickerAction::OpenReasoning { save: false },
@@ -119,10 +119,10 @@ fn display_settings_apply_during_an_active_turn() {
         &mut config,
     );
     assert!(config.reasoning_effort.is_none());
-    assert!(state.reasoning_effort.is_none());
+    assert!(state.chat.reasoning_effort.is_none());
     assert!(state.pending_actions.is_empty());
-    assert_eq!(state.transcript.entries().len(), notices_before);
-    state.model = "test".into();
+    assert_eq!(state.chat.transcript.entries().len(), notices_before);
+    state.chat.model = "test".into();
     state.picker = None;
 
     active_pickers.settings_categories = [SettingsCategory::Interface]
@@ -142,7 +142,7 @@ fn display_settings_apply_during_an_active_turn() {
         &mut config,
     );
 
-    assert!(state.hide_reasoning);
+    assert!(state.chat.hide_reasoning);
     assert!(config.hide_reasoning);
     assert!(state.pending_actions.is_empty());
     assert!(config.global_config_path().exists());
@@ -316,7 +316,7 @@ fn display_settings_apply_during_an_active_turn() {
     assert_eq!(state.pending_actions.len(), 1);
 
     state.pending_actions.clear();
-    state.queued_inputs.push_back("queued prompt".into());
+    state.chat.queued_inputs.push_back("queued prompt".into());
     activate_picker_action_while_busy(
         &mut state,
         PickerAction::ApplyConnectionPlan(crate::onboarding::provider::ConnectionPlan {
@@ -335,7 +335,11 @@ fn display_settings_apply_during_an_active_turn() {
 
     assert_eq!(state.pending_actions.len(), 1);
     assert_eq!(
-        state.queued_inputs.front().map(|input| input.text.as_str()),
+        state
+            .chat
+            .queued_inputs
+            .front()
+            .map(|input| input.text.as_str()),
         Some("queued prompt")
     );
     assert!(!config.providers.contains_key("new-provider"));
@@ -423,28 +427,41 @@ fn submitted_long_paste_is_expanded_before_transcript_display() {
     assert_eq!(transcript.entries(), &[Entry::User(prompt)]);
 }
 
+#[cfg(unix)]
 #[test]
 fn shell_commands_typed_while_busy_wait_in_the_queue_instead_of_steering() {
     let root = crate::test_support::unique_temp_dir("tui-busy-shell");
+    std::fs::create_dir_all(root.join("project")).expect("project directory");
     let agent = super::test_support::agent_in(&root);
     let mut state = ViewState::from_agent(&agent);
     let mut editor = Editor::default();
-    let steers = crate::agent::SteerInbox::default();
-    for text in ["!cargo test", "check the failing test"] {
+    let running = Job::Shell {
+        script: "sleep 60".into(),
+    };
+    let job =
+        crate::chat::RunningJob::start(agent, running, &mut state.chat).expect("the job starts");
+    let pasted = format!("!not a command{}", " pasted".repeat(100));
+    for text in ["!cargo test", "/compact", "check the failing test", &pasted] {
         editor.paste(text);
         let EditAction::Submit(input) = editor.handle_key(Key::Enter) else {
             panic!("expected a submission");
         };
-        worker::handle_steering_while_busy(input, &mut state, &editor, &steers, agent.config())
-            .expect("steering is handled");
+        worker::handle_steering_while_busy(input, &mut state, &editor, &job);
     }
-    let queued: Vec<_> = state
-        .queued_inputs
-        .iter()
-        .map(|input| input.text.as_str())
-        .collect();
-    assert_eq!(queued, ["!cargo test"]);
-    let steered: Vec<_> = steers.drain().into_iter().map(|input| input.text).collect();
-    assert_eq!(steered, ["check the failing test"]);
+    let texts = |inputs: &std::collections::VecDeque<Submission>| {
+        inputs
+            .iter()
+            .map(|input| input.text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        texts(&state.chat.queued_inputs),
+        ["!cargo test", "/compact"]
+    );
+    assert_eq!(
+        texts(&state.chat.pending_steers),
+        ["check the failing test", &pasted]
+    );
+    drop(job);
     let _ = std::fs::remove_dir_all(root);
 }

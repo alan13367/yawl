@@ -5,10 +5,11 @@ use super::super::picker::{Picker, PickerAction, PickerItem};
 use super::super::state::ViewState;
 
 fn queue_picker(state: &ViewState, selected: usize) -> Option<Picker> {
-    if state.queued_inputs.is_empty() {
+    if state.chat.queued_inputs.is_empty() {
         return None;
     }
     let mut items = state
+        .chat
         .queued_inputs
         .iter()
         .enumerate()
@@ -20,7 +21,7 @@ fn queue_picker(state: &ViewState, selected: usize) -> Option<Picker> {
         .collect::<Vec<_>>();
     items.push(PickerItem {
         label: "Clear all queued messages".into(),
-        description: format!("Remove all {} pending", state.queued_inputs.len()),
+        description: format!("Remove all {} pending", state.chat.queued_inputs.len()),
         action: PickerAction::ClearQueued,
     });
     Some(Picker {
@@ -37,29 +38,29 @@ fn queue_picker(state: &ViewState, selected: usize) -> Option<Picker> {
 pub(in crate::tui) fn open_queue_picker(state: &mut ViewState) {
     state.picker = queue_picker(state, 0);
     if state.picker.is_none() {
-        state.activity = "no queued messages".into();
+        state.chat.activity = "no queued messages".into();
     }
 }
 
 fn remove_queued(state: &mut ViewState, index: usize) -> bool {
-    if state.queued_inputs.remove(index).is_some() {
-        if state.queued_inputs.is_empty() {
-            state.queue_paused = false;
+    if state.chat.queued_inputs.remove(index).is_some() {
+        if state.chat.queued_inputs.is_empty() {
+            state.chat.queue_paused = false;
         }
-        state.activity = format!("removed queued message {}", index + 1);
+        state.chat.activity = format!("removed queued message {}", index + 1);
         state.scroll_offset = 0;
         true
     } else {
-        state.activity = format!("queued message {} does not exist", index + 1);
+        state.chat.activity = format!("queued message {} does not exist", index + 1);
         false
     }
 }
 
 fn clear_queued(state: &mut ViewState) {
-    let count = state.queued_inputs.len();
-    state.queued_inputs.clear();
-    state.queue_paused = false;
-    state.activity = match count {
+    let count = state.chat.queued_inputs.len();
+    state.chat.queued_inputs.clear();
+    state.chat.queue_paused = false;
+    state.chat.activity = match count {
         0 => "no queued messages".into(),
         1 => "removed 1 queued message".into(),
         _ => format!("removed {count} queued messages"),
@@ -68,7 +69,7 @@ fn clear_queued(state: &mut ViewState) {
 }
 
 fn move_queued(state: &mut ViewState, index: usize, direction: isize) -> usize {
-    if state.queued_inputs.is_empty() || index >= state.queued_inputs.len() {
+    if state.chat.queued_inputs.is_empty() || index >= state.chat.queued_inputs.len() {
         return index;
     }
     let target = if direction < 0 {
@@ -76,24 +77,24 @@ fn move_queued(state: &mut ViewState, index: usize, direction: isize) -> usize {
     } else {
         index
             .saturating_add(direction as usize)
-            .min(state.queued_inputs.len() - 1)
+            .min(state.chat.queued_inputs.len() - 1)
     };
     if target != index
-        && let Some(input) = state.queued_inputs.remove(index)
+        && let Some(input) = state.chat.queued_inputs.remove(index)
     {
-        state.queued_inputs.insert(target, input);
-        state.activity = format!("moved queued message {} to {}", index + 1, target + 1);
+        state.chat.queued_inputs.insert(target, input);
+        state.chat.activity = format!("moved queued message {} to {}", index + 1, target + 1);
     }
     target
 }
 
 pub(in crate::tui) fn promote_queued(state: &mut ViewState, index: usize) -> bool {
-    if index >= state.queued_inputs.len() {
+    if index >= state.chat.queued_inputs.len() {
         return false;
     }
-    state.queue_paused = false;
+    state.chat.queue_paused = false;
     let _ = move_queued(state, index, -(index as isize));
-    state.activity = "stopping the active turn to send queued message".into();
+    state.chat.activity = "stopping the active turn to send queued message".into();
     true
 }
 
@@ -109,7 +110,7 @@ pub(in crate::tui) fn unqueue(argument: &str, state: &mut ViewState) {
             Some(index) => {
                 let _ = remove_queued(state, index);
             }
-            None => state.activity = "usage: /unqueue [NUMBER|all]".into(),
+            None => state.chat.activity = "usage: /unqueue [NUMBER|all]".into(),
         },
     }
 }
@@ -120,9 +121,9 @@ pub(in crate::tui) fn handle_queue_picker_action(
 ) -> Option<PickerAction> {
     match action {
         PickerAction::ApplyQueued { index, input } => {
-            if let Some(queued) = state.queued_inputs.get_mut(index) {
+            if let Some(queued) = state.chat.queued_inputs.get_mut(index) {
                 *queued = input;
-                state.activity = format!("updated queued message {}", index + 1);
+                state.chat.activity = format!("updated queued message {}", index + 1);
             }
             state.picker = queue_picker(state, index);
             None
