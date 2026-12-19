@@ -5,6 +5,9 @@
 
 mod lines;
 mod screen;
+mod window;
+
+pub use window::Setup;
 
 use std::io::IsTerminal;
 use std::path::Path;
@@ -76,68 +79,110 @@ fn surface(config: &Config, end_of_input: Option<PickerAction>) -> Result<Box<dy
 /// Returns terminal and save errors, and [`Error::Interrupted`] for Ctrl+C.
 pub(crate) fn run_setup(config: &Config) -> Result<Config, Error> {
     let mut surface = surface(config, None)?;
-    let mut flow = ConnectFlow::new(config, ConnectContext::Setup, None);
-    let result = setup(config, &mut flow, surface.as_mut());
-    flow.cancel();
-    result
+    let flow = ConnectFlow::new(config, ConnectContext::Setup, None);
+    setup(config, flow, surface.as_mut())
 }
 
 /// What the screen after a save offers.
 const START: usize = 0;
 const CONNECT_ANOTHER: usize = 1;
 
-fn setup(
-    config: &Config,
-    flow: &mut ConnectFlow,
-    surface: &mut dyn Surface,
-) -> Result<Config, Error> {
-    let mut config = config.clone();
-    let mut page = Page {
-        backdrop: setup_backdrop(&config),
-        picker: flow.first_screen(),
-        notice: None,
-        busy: false,
-    };
-    // Set while the screen after a save is showing.
-    let mut saved = false;
+fn setup(config: &Config, flow: ConnectFlow, surface: &mut dyn Surface) -> Result<Config, Error> {
+    let mut run = SetupRun::new(config, flow);
     loop {
-        if !saved {
-            page.backdrop.progress = Some(progress(flow.step()));
-            page.busy = flow.busy();
+        let SetupRun {
+            page, flow, saved, ..
+        } = &mut run;
+        let action = surface.choose(page, &mut |page| !*saved && poll_setup(flow, page))?;
+        if let Some(config) = run.choose(action)? {
+            return Ok(config);
         }
-        let action = surface.choose(&mut page, &mut |page| {
-            if saved {
-                return false;
-            }
-            let changed = connection::poll_flow(flow, page);
-            page.backdrop.progress = Some(progress(flow.step()));
-            page.busy = flow.busy();
-            changed
-        })?;
-        page.notice = None;
+    }
+}
+
+fn poll_setup(flow: &mut ConnectFlow, page: &mut Page) -> bool {
+    let changed = connection::poll_flow(flow, page);
+    page.backdrop.progress = Some(progress(flow.step()));
+    page.busy = flow.busy();
+    changed
+}
+
+/// Provider setup between two choices. Whoever shows `page` passes the
+/// user's choices on until one ends setup.
+struct SetupRun {
+    /// As last saved.
+    config: Config,
+    flow: ConnectFlow,
+    page: Page,
+    /// Set while the screen after a save is showing.
+    saved: bool,
+}
+
+impl SetupRun {
+    fn new(config: &Config, flow: ConnectFlow) -> Self {
+        let mut run = Self {
+            config: config.clone(),
+            page: Page {
+                backdrop: setup_backdrop(config),
+                picker: flow.first_screen(),
+                notice: None,
+                busy: false,
+            },
+            flow,
+            saved: false,
+        };
+        run.sync();
+        run
+    }
+
+    fn sync(&mut self) {
+        if !self.saved {
+            self.page.backdrop.progress = Some(progress(self.flow.step()));
+            self.page.busy = self.flow.busy();
+        }
+    }
+
+    /// Looks for progress of discovery or a login. Returns whether the page
+    /// changed.
+    fn poll(&mut self) -> bool {
+        !self.saved && poll_setup(&mut self.flow, &mut self.page)
+    }
+
+    /// Runs the picked action. Returns the saved config once setup is over.
+    fn choose(&mut self, action: PickerAction) -> Result<Option<Config>, Error> {
+        self.page.notice = None;
         match action {
             PickerAction::Choice(CONNECT_ANOTHER) => {
-                saved = false;
-                *flow = ConnectFlow::new(&config, ConnectContext::Setup, None);
-                page.backdrop = setup_backdrop(&config);
-                page.picker = flow.first_screen();
+                self.saved = false;
+                self.flow = ConnectFlow::new(&self.config, ConnectContext::Setup, None);
+                self.page.backdrop = setup_backdrop(&self.config);
+                self.page.picker = self.flow.first_screen();
             }
-            PickerAction::Choice(_) => return Ok(config),
-            action => match connection::handle(flow, &mut page, action) {
+            PickerAction::Choice(_) => return Ok(Some(self.config.clone())),
+            action => match connection::handle(&mut self.flow, &mut self.page, action) {
                 FlowStep::Continue | FlowStep::Pass(_) => {}
                 FlowStep::End(Some(PickerAction::ApplyConnectionPlan(plan))) => {
-                    config = save(&config, &plan)?;
-                    saved = true;
-                    page.picker = saved_picker(&config, &plan);
-                    page.backdrop.tagline = format!("{} is ready", plan.provider_label);
-                    page.backdrop.details[0] = "Start now, or connect another provider.".into();
+                    self.config = save(&self.config, &plan)?;
+                    self.saved = true;
+                    self.page.picker = saved_picker(&self.config, &plan);
+                    self.page.backdrop.tagline = format!("{} is ready", plan.provider_label);
+                    self.page.backdrop.details[0] =
+                        "Start now, or connect another provider.".into();
                     // Past the last step, so every stage shows as done.
-                    page.backdrop.progress = Some(SETUP_STEPS.len());
-                    page.busy = false;
+                    self.page.backdrop.progress = Some(SETUP_STEPS.len());
+                    self.page.busy = false;
                 }
-                FlowStep::End(_) => return Ok(config),
+                FlowStep::End(_) => return Ok(Some(self.config.clone())),
             },
         }
+        self.sync();
+        Ok(None)
+    }
+}
+
+impl Drop for SetupRun {
+    fn drop(&mut self) {
+        self.flow.cancel();
     }
 }
 
@@ -363,7 +408,7 @@ mod tests {
     #[test]
     fn leaving_the_provider_list_returns_the_unchanged_config() {
         let (root, config) = temp_config("setup-leave");
-        let mut flow = ConnectFlow::new(&config, ConnectContext::Setup, None);
+        let flow = ConnectFlow::new(&config, ConnectContext::Setup, None);
         let first = flow.first_screen();
         let exit = first.items.last().expect("exit row");
         assert_eq!(exit.label, "Skip for now");
@@ -371,7 +416,7 @@ mod tests {
             actions: vec![exit.action.clone()],
             titles: Vec::new(),
         };
-        let result = setup(&config, &mut flow, &mut script).expect("setup");
+        let result = setup(&config, flow, &mut script).expect("setup");
         assert_eq!(result.model, None);
         assert_eq!(script.titles, ["Choose a provider"]);
         let _ = std::fs::remove_dir_all(root);
@@ -380,7 +425,7 @@ mod tests {
     #[test]
     fn setup_walks_the_connect_flow_and_backs_out() {
         let (root, config) = temp_config("setup-save");
-        let mut flow = ConnectFlow::new(&config, ConnectContext::Setup, None);
+        let flow = ConnectFlow::new(&config, ConnectContext::Setup, None);
         let mut script = Script {
             actions: vec![
                 PickerAction::ConnectChooseProvider(
@@ -396,8 +441,7 @@ mod tests {
             ],
             titles: Vec::new(),
         };
-        let result = setup(&config, &mut flow, &mut script).expect("setup");
-        flow.cancel();
+        let result = setup(&config, flow, &mut script).expect("setup");
         assert_eq!(result.model, None);
         assert_eq!(
             script.titles,

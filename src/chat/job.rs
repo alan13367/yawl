@@ -3,6 +3,8 @@
 //! handles and the config snapshot in [`RunningJob`], and gets the agent
 //! back when the job settles.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -16,6 +18,10 @@ use crate::provider::TurnInput;
 use crate::tools::QuestionBroker;
 
 use super::{Chat, Submission, Transcript, Update};
+
+/// Called on the worker thread whenever a job has something to show or has
+/// finished, for front ends that sleep until then.
+pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Work that runs on the worker thread while the front end stays live.
 pub(crate) enum Job {
@@ -62,6 +68,8 @@ enum Outcome {
 /// What a front end does once a job has settled, beyond showing the chat.
 #[derive(Default)]
 pub(crate) struct Settled {
+    /// Messages are waiting, and a cancel keeps them from being sent unasked.
+    pub(crate) paused: bool,
     /// Messages for the user, in order.
     pub(crate) notices: Vec<String>,
     /// The transcript was rebuilt from the session, so anything kept for
@@ -75,12 +83,47 @@ pub(crate) struct Settled {
     pub(crate) follow_up: Option<Job>,
 }
 
+/// Where a worker reports what it is doing.
+#[derive(Clone)]
+pub(super) struct Progress {
+    updates: Sender<Update>,
+    wake: Option<Wake>,
+}
+
+impl Progress {
+    pub(super) fn send(&self, update: Update) {
+        let _ = self.updates.send(update);
+        self.wake();
+    }
+
+    fn wake(&self) {
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+    }
+}
+
+/// Marks a job finished once the worker drops it, also when it panics. The
+/// thread itself ends a moment later, too late for the last wake.
+struct Finish {
+    done: Arc<AtomicBool>,
+    progress: Progress,
+}
+
+impl Drop for Finish {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
+        self.progress.wake();
+    }
+}
+
 /// A job in progress, with the handles that work without the agent.
 /// Dropping it cancels the job and waits for the worker to stop.
 pub(crate) struct RunningJob {
     /// `None` once the job was finished.
     worker: Option<JoinHandle<(Agent, Outcome)>>,
     thread: usize,
+    done: Arc<AtomicBool>,
     updates: Receiver<Update>,
     cancellation: CancellationToken,
     steers: SteerInbox,
@@ -94,12 +137,18 @@ pub(crate) struct RunningJob {
 }
 
 impl RunningJob {
-    /// Shows `job` in `chat` and starts it.
+    /// Shows `job` in `chat` and starts it. `wake` runs whenever
+    /// [`Self::sync`] or [`Self::is_finished`] has news.
     ///
     /// # Errors
     ///
     /// Fails when the system cannot start a thread; the agent is lost then.
-    pub(crate) fn start(mut agent: Agent, job: Job, chat: &mut Chat) -> Result<Self, Error> {
+    pub(crate) fn start(
+        mut agent: Agent,
+        job: Job,
+        chat: &mut Chat,
+        wake: Option<Wake>,
+    ) -> Result<Self, Error> {
         chat.begin_job(&agent, &job);
         let config = agent.config().clone();
         let cancellation = agent.cancellation_token();
@@ -108,12 +157,22 @@ impl RunningJob {
         let questions = agent.question_broker();
         agent.clear_cancellation();
         let (updates_tx, updates) = mpsc::channel();
+        let progress = Progress {
+            updates: updates_tx,
+            wake,
+        };
+        let done = Arc::new(AtomicBool::new(false));
+        let finish = Finish {
+            done: Arc::clone(&done),
+            progress: progress.clone(),
+        };
         let (thread_tx, thread_rx) = mpsc::channel();
         let worker = std::thread::Builder::new()
             .name("yawl-agent".into())
             .spawn(move || {
+                let _finish = finish;
                 let _ = thread_tx.send(native_thread_id());
-                let outcome = run(&mut agent, job, &updates_tx);
+                let outcome = run(&mut agent, job, &progress);
                 (agent, outcome)
             })?;
         let thread = thread_rx
@@ -122,6 +181,7 @@ impl RunningJob {
         Ok(Self {
             worker: Some(worker),
             thread,
+            done,
             updates,
             cancellation,
             steers,
@@ -144,7 +204,7 @@ impl RunningJob {
     }
 
     pub(crate) fn is_finished(&self) -> bool {
-        self.worker.as_ref().is_none_or(JoinHandle::is_finished)
+        self.worker.is_none() || self.done.load(Ordering::Acquire)
     }
 
     /// Takes the agent back, waiting for the job if it still runs, and
@@ -162,10 +222,13 @@ impl RunningJob {
         self.sync(chat);
         // Tool time is recorded after the last request of an interrupted turn.
         chat.usage = agent.usage();
-        let mut settled = Settled {
-            notices: hand_back(&mut agent, chat, &self.config),
-            ..Settled::default()
-        };
+        let mut settled = Settled::default();
+        if let Err(error) = hand_back(&mut agent, chat, &self.config) {
+            settled
+                .notices
+                .push(format!("Could not save reasoning effort: {error}"));
+        }
+        settled.paused = chat.queue_paused && !chat.queued_inputs.is_empty();
         settle(
             chat,
             &agent,
@@ -255,9 +318,9 @@ impl Drop for RunningJob {
 }
 
 /// Runs `job` on the worker thread.
-fn run(agent: &mut Agent, job: Job, updates: &Sender<Update>) -> Outcome {
+fn run(agent: &mut Agent, job: Job, progress: &Progress) -> Outcome {
     let mut sink = |event: TurnEvent<'_>| {
-        let _ = updates.send(Update::from_event(event));
+        progress.send(Update::from_event(event));
     };
     match job {
         Job::Turn { request, .. } => Outcome::Turn(agent.run(request, &mut sink)),
@@ -269,21 +332,20 @@ fn run(agent: &mut Agent, job: Job, updates: &Sender<Update>) -> Outcome {
                 &agent.cancellation_token(),
                 || {
                     crate::tools::browser::install(&home, &mut |percent| {
-                        let _ = updates.send(Update::DownloadingBrowser(percent));
+                        progress.send(Update::DownloadingBrowser(percent));
                     })
                 },
             ))
         }
-        Job::Shell { script } => Outcome::Shell(super::shell::run(agent, &script, updates)),
+        Job::Shell { script } => Outcome::Shell(super::shell::run(agent, &script, progress)),
     }
 }
 
 /// Gives the agent what changed while it was busy: steers it never took
 /// become queued messages, and display and reasoning settings changed
-/// against the job's config snapshot apply to it. Returns what to tell the
-/// user.
-fn hand_back(agent: &mut Agent, chat: &mut Chat, config: &Config) -> Vec<String> {
-    let mut notices = Vec::new();
+/// against the job's config snapshot apply to it. Fails when the reasoning
+/// effort could not be saved, which reverts it.
+fn hand_back(agent: &mut Agent, chat: &mut Chat, config: &Config) -> Result<(), Error> {
     let leftover = agent.take_unaccepted_steers();
     let mut recovered = std::mem::take(&mut chat.pending_steers);
     if recovered.len() < leftover.len() {
@@ -292,19 +354,14 @@ fn hand_back(agent: &mut Agent, chat: &mut Chat, config: &Config) -> Vec<String>
         }
     }
     chat.queued_inputs.extend(recovered);
-    if chat.queue_paused && !chat.queued_inputs.is_empty() {
-        notices.push(
-            "Waiting messages paused. Use /unqueue and Enter to send them when ready.".into(),
-        );
-    }
     agent.sync_display_config(config);
-    if let Err(error) = agent.set_reasoning_effort(config.reasoning_effort.clone()) {
-        chat.reasoning_effort =
-            crate::model::effective_reasoning_effort(agent.config(), agent.model())
-                .map(str::to_string);
-        notices.push(format!("Could not save reasoning effort: {error}"));
-    }
-    notices
+    agent
+        .set_reasoning_effort(config.reasoning_effort.clone())
+        .inspect_err(|_| {
+            chat.reasoning_effort =
+                crate::model::effective_reasoning_effort(agent.config(), agent.model())
+                    .map(str::to_string);
+        })
 }
 
 fn settle(chat: &mut Chat, agent: &Agent, outcome: Outcome, canceled: bool, settled: &mut Settled) {
@@ -462,7 +519,7 @@ mod tests {
             let agent = agent_at(root, &listener);
             let mut chat = Chat::from_agent(&agent);
             let job = prompt(&agent, &format!("in {}", root.display()));
-            let job = RunningJob::start(agent, job, &mut chat).expect("the turn starts");
+            let job = RunningJob::start(agent, job, &mut chat, None).expect("the turn starts");
             assert!(chat.turn_started.is_some());
             running.push((job, chat));
         }
@@ -506,7 +563,7 @@ mod tests {
         let agent = agent_at(&root, &listener);
         let mut chat = Chat::from_agent(&agent);
         let job = prompt(&agent, "hello");
-        let job = RunningJob::start(agent, job, &mut chat).expect("the turn starts");
+        let job = RunningJob::start(agent, job, &mut chat, None).expect("the turn starts");
         let stalled = accept(&listener);
         chat.queued_inputs.push_back("queued".into());
         job.steer(&mut chat, "steer".into(), "steer".into())
@@ -521,8 +578,8 @@ mod tests {
         assert!(chat.queue_paused);
         assert_eq!(texts(&chat.queued_inputs), ["queued", "steer"]);
         assert!(chat.pending_steers.is_empty());
-        assert!(settled.notices[0].starts_with("Waiting messages paused."));
-        assert!(settled.notices[1].starts_with("Turn interrupted."));
+        assert!(settled.paused);
+        assert!(settled.notices[0].starts_with("Turn interrupted."));
         assert!(!settled.announce, "messages are still waiting");
         drop(stalled);
         let _ = std::fs::remove_dir_all(root);
@@ -535,7 +592,7 @@ mod tests {
         let agent = agent_at(&root, &listener);
         let mut chat = Chat::from_agent(&agent);
         let job = prompt(&agent, "hello");
-        let job = RunningJob::start(agent, job, &mut chat).expect("the turn starts");
+        let job = RunningJob::start(agent, job, &mut chat, None).expect("the turn starts");
         let (mut stream, _) = accept(&listener);
         let dropped = Instant::now();
         drop(job);
@@ -559,7 +616,7 @@ mod tests {
         let agent = agent_at(&root, &listener);
         let mut chat = Chat::from_agent(&agent);
         let job = prompt(&agent, "hello");
-        let job = RunningJob::start(agent, job, &mut chat).expect("the turn starts");
+        let job = RunningJob::start(agent, job, &mut chat, None).expect("the turn starts");
         let (mut stream, _) = accept(&listener);
         std::io::Write::write_all(
             &mut stream,
@@ -574,7 +631,7 @@ mod tests {
             displayed: None,
             request: TurnRequest::Continue,
         };
-        let job = RunningJob::start(agent, job, &mut chat).expect("the turn restarts");
+        let job = RunningJob::start(agent, job, &mut chat, None).expect("the turn restarts");
         assert!(!chat.continue_offered);
         let (mut stream, _) = accept(&listener);
         write_completion(&mut stream, "done").expect("response");
@@ -601,7 +658,7 @@ mod tests {
             let job = Job::Shell {
                 script: script.into(),
             };
-            let job = RunningJob::start(agent, job, &mut chat).expect("the command starts");
+            let job = RunningJob::start(agent, job, &mut chat, None).expect("the command starts");
             if canceled {
                 job.cancel(&mut chat);
             }
@@ -634,10 +691,9 @@ mod tests {
         chat.reasoning_effort = Some("high".into());
         let mut changed = agent.config().clone();
         changed.reasoning_effort = Some("high".into());
-        let notices = hand_back(&mut agent, &mut chat, &changed);
+        hand_back(&mut agent, &mut chat, &changed).expect_err("the append fails");
         assert_eq!(agent.config().reasoning_effort.as_deref(), Some("low"));
         assert_eq!(chat.reasoning_effort.as_deref(), Some("low"));
-        assert!(notices[0].contains("Could not save reasoning effort"));
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -172,6 +172,13 @@ impl WelcomeDetails {
         }
     }
 
+    pub(in crate::tui) fn to_plain(&self) -> crate::desktop::Welcome {
+        crate::desktop::Welcome {
+            location: self.location.clone(),
+            facts: self.facts.clone(),
+        }
+    }
+
     #[cfg(test)]
     pub(in crate::tui) fn new(location: &str, facts: &[&str]) -> Self {
         Self {

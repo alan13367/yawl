@@ -18,7 +18,10 @@ use super::{ViewState, markdown, theme};
 mod windows;
 
 pub(super) struct Terminal {
-    raw_mode: RawMode,
+    /// `None` when the session runs in a window instead.
+    raw_mode: Option<RawMode>,
+    /// What the window still has to do, when there is no terminal.
+    requests: Requests,
     stdout: io::Stdout,
     active: bool,
     focused: bool,
@@ -42,6 +45,13 @@ pub(super) struct Terminal {
     /// Host lock screen as of the last draw while a device has control.
     lock_frame: Vec<String>,
     lock_size: (u16, u16),
+}
+
+/// Effects a window applies itself, because it has no terminal to write to.
+#[derive(Default)]
+pub(super) struct Requests {
+    pub(super) copied: Option<String>,
+    pub(super) bell: bool,
 }
 
 /// All-motion reports are needed only while the Git dashboard is visible.
@@ -199,12 +209,32 @@ impl Terminal {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(Error::Invalid("the terminal UI needs a TTY".into()));
         }
-        let raw_mode = RawMode::enter()?;
+        let mut terminal = Self::new(Some(RawMode::enter()?));
+        terminal.image_protocol = ImageProtocol::detect();
+        terminal.mouse_mode = MouseMode::new(supports_pointer_shapes(
+            std::env::var("TERM_PROGRAM").ok().as_deref(),
+            std::env::var("TERM").ok().as_deref(),
+            std::env::var_os("KITTY_WINDOW_ID").is_some(),
+        ));
+        terminal.stdout.write_all(
+            b"\x1b[?1049h\x1b[2J\x1b[H\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1004h\x1b[?2004h\x1b[>1u\x1b[=1;1u\x1b[>4;1m",
+        )?;
+        terminal.stdout.flush()?;
+        Ok(terminal)
+    }
 
-        let mut terminal = Self {
+    /// A stand-in for sessions shown in a window. It writes nothing here,
+    /// but still draws for a device that controls the session remotely.
+    pub(super) fn windowed() -> Self {
+        Self::new(None)
+    }
+
+    fn new(raw_mode: Option<RawMode>) -> Self {
+        Self {
+            active: raw_mode.is_some(),
             raw_mode,
+            requests: Requests::default(),
             stdout: io::stdout(),
-            active: true,
             focused: true,
             last_frame: Vec::new(),
             last_base_frame: Vec::new(),
@@ -213,24 +243,23 @@ impl Terminal {
             last_images: Vec::new(),
             last_size: (0, 0),
             selection: None,
-            image_protocol: ImageProtocol::detect(),
-            mouse_mode: MouseMode::new(supports_pointer_shapes(
-                std::env::var("TERM_PROGRAM").ok().as_deref(),
-                std::env::var("TERM").ok().as_deref(),
-                std::env::var_os("KITTY_WINDOW_ID").is_some(),
-            )),
+            image_protocol: ImageProtocol::None,
+            mouse_mode: MouseMode::new(false),
             remote: Remote::new(),
             remote_controlled: false,
             remote_revision: 0,
             host_signals: true,
             lock_frame: Vec::new(),
             lock_size: (0, 0),
-        };
-        terminal.stdout.write_all(
-            b"\x1b[?1049h\x1b[2J\x1b[H\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1004h\x1b[?2004h\x1b[>1u\x1b[=1;1u\x1b[>4;1m",
-        )?;
-        terminal.stdout.flush()?;
-        Ok(terminal)
+        }
+    }
+
+    fn is_windowed(&self) -> bool {
+        self.raw_mode.is_none()
+    }
+
+    pub(super) fn take_requests(&mut self) -> Requests {
+        std::mem::take(&mut self.requests)
     }
 
     /// Asks the terminal for its background color. The answer is `None`
@@ -255,6 +284,9 @@ impl Terminal {
         if remote.controlled != self.remote_controlled || remote.revision != self.remote_revision {
             return true;
         }
+        if self.is_windowed() {
+            return false;
+        }
         if remote.controlled {
             terminal_size() != self.lock_size
         } else {
@@ -273,8 +305,10 @@ impl Terminal {
     /// terminals.
     pub(super) fn sync_host_signals(&mut self, session_running: bool) -> Result<(), Error> {
         let enabled = !session_running;
-        if enabled != self.host_signals {
-            self.raw_mode.set_signals(enabled)?;
+        if enabled != self.host_signals
+            && let Some(raw_mode) = &mut self.raw_mode
+        {
+            raw_mode.set_signals(enabled)?;
             self.host_signals = enabled;
         }
         Ok(())
@@ -291,7 +325,7 @@ impl Terminal {
             self.selection = None;
             self.lock_frame.clear();
             self.lock_size = (0, 0);
-            if remote.controlled {
+            if remote.controlled && !self.is_windowed() {
                 self.mouse_mode.update(&mut self.stdout, false, false)?;
             }
             self.invalidate();
@@ -373,6 +407,9 @@ impl Terminal {
             self.remote.update_page(state);
         }
         let ((columns, rows), to_remote) = self.sync_remote(&remote)?;
+        if self.is_windowed() && !to_remote {
+            return Ok(());
+        }
         if self.last_size != (columns, rows) {
             super::git::clear_hover(state);
         }
@@ -438,7 +475,9 @@ impl Terminal {
                 self.remote
                     .send_frame(String::from_utf8_lossy(&output).into_owned());
             }
-            self.draw_lock_screen(&remote)?;
+            if !self.is_windowed() {
+                self.draw_lock_screen(&remote)?;
+            }
         } else {
             self.stdout.write_all(&output)?;
             let git_visible = state.git_view.is_some()
@@ -480,6 +519,10 @@ impl Terminal {
         if self.remote_controlled {
             return Ok(self.remote.send_clipboard(text));
         }
+        if self.is_windowed() {
+            self.requests.copied = Some(text.to_string());
+            return Ok(true);
+        }
         if !copy_with_platform_command(text) {
             let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
             write!(self.stdout, "\x1b]52;c;{encoded}\x07")?;
@@ -499,6 +542,10 @@ impl Terminal {
     pub(super) fn ring_bell(&mut self) {
         if self.remote_controlled {
             self.remote.send_bell();
+            return;
+        }
+        if self.is_windowed() {
+            self.requests.bell = true;
             return;
         }
         Self::ring_bell_to(&mut self.stdout, self.focused);

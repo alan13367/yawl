@@ -1,0 +1,164 @@
+//! What the main pane shows before there is a session.
+
+use rune::{El, ScrollSpec, Tx, col, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, Markdown, Spinner};
+use yawl::desktop::{Setup, Trust, Untrusted};
+
+use crate::{App, buttons, card, menu};
+
+const WIDTH: f32 = 600.0;
+
+pub(crate) fn welcome(problem: Option<&str>, k: &Kit) -> El {
+    let (title, detail) = match problem {
+        Some(problem) => ("This project could not be opened", problem),
+        None => ("Open a project", "Yawl works in one folder at a time."),
+    };
+    let mut actions = row().gap(8.0).child(
+        Button::new("Choose folder…")
+            .variant(ButtonVariant::Contrast)
+            .on_press(App::choose_project)
+            .build(k)
+            .key("choose"),
+    );
+    if problem.is_some() {
+        actions = actions.child(
+            Button::new("Set up a provider")
+                .variant(ButtonVariant::Neutral)
+                .on_press(App::set_up)
+                .build(k)
+                .key("set-up"),
+        );
+    }
+    page("welcome", title, [paragraph(detail, k), actions], k)
+}
+
+pub(crate) fn trust(project: &Untrusted, k: &Kit) -> El {
+    let path = |content: &str| {
+        text(content.to_string())
+            .font(k.ty.mono)
+            .color(k.c.text_base)
+            .w_full()
+            .wrap()
+    };
+    let found = project.found.join(", ");
+    let mut about = col()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .child(path(&project.folder))
+        .child(paragraph(&format!("It brings {found}."), k));
+    if let Some(command) = &project.verify_command {
+        about = about
+            .child(paragraph("After edits it would run:", k))
+            .child(path(command));
+    }
+    let answer = |label: &str, variant, trust, key: &'static str| {
+        Button::new(label)
+            .variant(variant)
+            .on_press(move |s: &mut App| s.open(Some(trust)))
+            .build(k)
+            .key(key)
+    };
+    let why = "Project settings can run commands on this computer. Use them only if you trust \
+               where the project comes from.";
+    let content = [
+        paragraph(why, k),
+        card(k).child(about),
+        buttons([
+            answer(
+                "Don't use them",
+                ButtonVariant::Ghost,
+                Trust::Never,
+                "never",
+            ),
+            answer(
+                "Trust this time",
+                ButtonVariant::Neutral,
+                Trust::ThisTime,
+                "once",
+            ),
+            answer("Trust", ButtonVariant::Contrast, Trust::Always, "always"),
+        ]),
+    ];
+    page("trust", "Do you trust this project?", content, k)
+}
+
+pub(crate) fn setup(s: &App, setup: &Setup, k: &Kit) -> El {
+    let shown = setup.page();
+    let mut steps = row().gap(12.0);
+    for (index, step) in shown.steps.iter().enumerate() {
+        let color = if index <= shown.done {
+            k.c.text_base
+        } else {
+            k.c.text_faint
+        };
+        let mark = if index < shown.done { "✓ " } else { "" };
+        steps = steps.child(text(format!("{mark}{step}")).font(k.ty.small).color(color));
+    }
+    let mut head = row().gap(8.0).items_center();
+    if shown.busy {
+        head = head.child(Spinner::new().size(14.0).build(k));
+    }
+    let mut content = vec![head.child(steps)];
+    for (index, detail) in shown.details.iter().enumerate() {
+        content.push(linked(detail, index, k));
+    }
+    if let Some(notice) = &shown.notice {
+        content.push(
+            text(notice.clone())
+                .font(k.ty.ui)
+                .color(k.c.warning.fg)
+                .w_full()
+                .wrap()
+                .selectable(true),
+        );
+    }
+    let open = setup.menu();
+    let list = menu::content(s, &open, k).key("setup-menu");
+    content.push(card(k).h(360.0).child(list));
+    content.push(menu::footer(&open, k));
+    page("setup", &shown.title, content, k)
+}
+
+/// A column in the middle of the pane: a title and `content`.
+fn page(key: &'static str, title: &str, content: impl IntoIterator<Item = El>, k: &Kit) -> El {
+    let title = text(title.to_string())
+        .font(k.ty.body_medium)
+        .color(k.c.text_base);
+    let column = col()
+        .w_full()
+        .max_w(WIDTH)
+        .gap(14.0)
+        .child(title)
+        .children(content);
+    col()
+        .key(key)
+        .w_full()
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .items_center()
+        .justify_center()
+        .padding(32.0)
+        .child(column)
+}
+
+fn paragraph(content: &str, k: &Kit) -> El {
+    text(content.to_string())
+        .font(k.ty.ui)
+        .color(k.c.text_muted)
+        .w_full()
+        .wrap()
+        .selectable(true)
+}
+
+/// Like [`paragraph`], with links the user can open.
+fn linked(content: &str, index: usize, k: &Kit) -> El {
+    Markdown::new(content)
+        .key(format!("detail-{index}"))
+        .selectable(true)
+        .on_link_tx(|_: &mut App, url, tx: &mut Tx| {
+            let _ = tx.open_url(url);
+        })
+        .build(k)
+        .w_full()
+}

@@ -1,7 +1,9 @@
 //! Git subprocess execution and repository status, history, and diff loading.
 
 use super::truncate_visible;
-use super::{DiffKind, DiffLine, GitFile, GitSection, GitStatus, HistoryEntry, LoadedDiff};
+use super::{
+    DiffKind, DiffLine, GitFile, GitSection, GitStatus, HistoryEntry, LineCounts, LoadedDiff,
+};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -384,6 +386,7 @@ pub(super) fn parse_unified_diff(path: &str, staged: bool, output: &str) -> Load
         untracked: false,
         commit: None,
         lines,
+        patch: output.into(),
         added,
         removed,
         scroll: 0,
@@ -430,6 +433,7 @@ fn load_untracked_diff(root: &Path, path: &str) -> Result<LoadedDiff, String> {
         untracked: true,
         commit: None,
         added: lines.len(),
+        patch: new_file_patch(path, &lines).into(),
         lines,
         removed: 0,
         scroll: 0,
@@ -463,6 +467,61 @@ fn load_untracked_diff(root: &Path, path: &str) -> Result<LoadedDiff, String> {
         .collect();
     let truncated = text.lines().nth(MAX_DIFF_LINES).is_some();
     Ok(untracked(lines, false, truncated))
+}
+
+/// The patch Git would print if the file were staged.
+fn new_file_patch(path: &str, lines: &[DiffLine]) -> String {
+    let mut patch = format!(
+        "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
+    );
+    if !lines.is_empty() {
+        patch.push_str(&format!("@@ -0,0 +1,{} @@\n", lines.len()));
+    }
+    for line in lines {
+        patch.push('+');
+        patch.push_str(&line.text);
+        patch.push('\n');
+    }
+    patch
+}
+
+/// How many lines each tracked file gained and lost. Best effort: a file that
+/// cannot be counted has no entry.
+pub(super) fn load_line_counts(root: &Path) -> LineCounts {
+    let mut counts = LineCounts::new();
+    for staged in [false, true] {
+        let mut args = vec!["diff", "--numstat", "-z", "--no-ext-diff"];
+        if staged {
+            args.push("--cached");
+        }
+        let output = run_git(root, &args).unwrap_or_default();
+        parse_numstat(&output, |path, count| {
+            counts.insert((staged, path.to_string()), count);
+        });
+    }
+    counts
+}
+
+/// Reads `git diff --numstat -z`. A renamed file has an empty path, followed
+/// by its old and new ones.
+fn parse_numstat(output: &str, mut add: impl FnMut(&str, (usize, usize))) {
+    let mut fields = output.split('\0');
+    while let Some(field) = fields.next() {
+        let mut parts = field.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let path = if path.is_empty() {
+            fields.nth(1).unwrap_or_default()
+        } else {
+            path
+        };
+        // Binary files have dashes here.
+        if let (Ok(added), Ok(removed)) = (added.parse(), removed.parse()) {
+            add(path, (added, removed));
+        }
+    }
 }
 
 /// Sorted local branch names for the branch switcher.
@@ -615,6 +674,17 @@ pub(super) fn is_unknown_subcommand(error: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn line_counts_cover_renamed_files_and_skip_binary_ones() {
+        let mut found = Vec::new();
+        let output = "3\t1\tsrc/a b.rs\0-\t-\tlogo.png\02\t0\t\0old.rs\0new.rs\0";
+        super::parse_numstat(output, |path, count| found.push((path.to_string(), count)));
+        assert_eq!(
+            found,
+            [("src/a b.rs".into(), (3, 1)), ("new.rs".into(), (2, 0))]
+        );
+    }
+
     use super::super::test_support::{temp_dir_unique, write_test_gitconfig};
     use super::*;
 

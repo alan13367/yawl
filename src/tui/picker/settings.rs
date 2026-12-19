@@ -3,6 +3,8 @@
 //! The picker facade owns the shared model and keyboard reducer; this child
 //! builds the settings catalogs from configuration.
 
+pub(in crate::tui) mod window;
+
 use crate::agent::Agent;
 use crate::config::{Config, Theme, UiColor, WebSearchProvider};
 use crate::onboarding::provider::ProviderId;

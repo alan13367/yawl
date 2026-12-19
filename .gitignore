@@ -1,4 +1,5 @@
 /target
+/desktop/target
 /.yawl
 .pi/
 .DS_Store

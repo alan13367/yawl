@@ -4,7 +4,7 @@ use super::diff::SCROLL_ANCHOR_PENDING;
 use super::init::GitInitFlow;
 use super::repository::{
     FindRootError, find_root, git_available, is_unknown_subcommand, load_commit_diff, load_diff,
-    load_history_limit, load_status, run_git, run_git_files, target_paths,
+    load_history_limit, load_line_counts, load_status, run_git, run_git_files, target_paths,
 };
 use super::{
     CommitMode, Confirm, GitFile, GitFocus, GitSection, GitStatus, GitView, HISTORY_PAGE_SIZE,
@@ -49,6 +49,7 @@ pub(super) fn open_dashboard(state: &mut OperationState, work_dir: &Path) {
             let (history, has_more) = load_history_limit(&view.root, view.history_limit);
             view.history = history;
             view.history_has_more = has_more;
+            view.line_counts = load_line_counts(&view.root);
             view.last_status_raw = Some(raw);
             view.last_poll = Some(Instant::now());
             state.git_view = Some(view);
@@ -79,6 +80,7 @@ fn apply_status(view: &mut GitView, status: GitStatus, raw: String) {
     view.last_poll = Some(Instant::now());
     view.status = status;
     view.flat = view.status.flat();
+    view.line_counts = load_line_counts(&view.root);
     view.selected = reselect(
         &view.flat,
         view.selected,

@@ -10,6 +10,7 @@ mod models;
 mod render;
 mod settings;
 mod status_bar;
+mod window;
 
 pub(super) use field::{FieldTarget, PickerField, field_picker};
 pub(super) use models::{
@@ -22,6 +23,7 @@ pub(super) use models::{
 };
 pub(super) use render::render_picker;
 
+pub(super) use settings::window as settings_window;
 pub(super) use settings::{
     browser_download_picker, color_picker, open_settings_picker, selection_color_picker,
     settings_category_picker, settings_category_picker_from, settings_item_index, settings_picker,

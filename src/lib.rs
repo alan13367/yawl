@@ -13,6 +13,7 @@ mod checkpoint;
 mod cli;
 mod compaction;
 mod config;
+pub mod desktop;
 mod doctor;
 mod error;
 mod exit_status;

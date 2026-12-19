@@ -94,8 +94,9 @@ impl Remote {
         }
     }
 
-    #[cfg(test)]
-    fn input<R: Read>(&self, host: R) -> RemoteInput<R> {
+    /// Remote input on its own, for a session without a host terminal.
+    /// Reading never waits.
+    pub(super) fn input<R: Read>(&self, host: R) -> RemoteInput<R> {
         RemoteInput {
             host,
             hub: Arc::clone(&self.hub),
@@ -226,6 +227,36 @@ impl<R: Read> Read for RemoteInput<R> {
             return Ok(read);
         }
         Ok(self.hub.take_input(buf))
+    }
+}
+
+/// What a window shows about the session: where a device can pair, and the
+/// pairing link until one has control.
+pub(super) struct Pairing {
+    pub(super) snapshot: Snapshot,
+    pub(super) link: Option<crate::desktop::QrCode>,
+}
+
+impl Remote {
+    /// `None` while remote control is off.
+    pub(super) fn pairing(&self) -> Option<Pairing> {
+        let snapshot = self.hub.snapshot();
+        snapshot.address?;
+        let link = self
+            .hub
+            .pairing()
+            .filter(|_| !snapshot.controlled)
+            .and_then(|(address, code)| {
+                let code = qr::QrCode::encode(pairing_link(address, &code).as_bytes())?;
+                let size = code.size();
+                Some(crate::desktop::QrCode {
+                    size,
+                    dark: (0..size * size)
+                        .map(|index| code.dark(index % size, index / size))
+                        .collect(),
+                })
+            });
+        Some(Pairing { snapshot, link })
     }
 }
 

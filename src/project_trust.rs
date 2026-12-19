@@ -28,22 +28,8 @@ pub(super) fn resolve(
             Ok(())
         }
         crate::trust::Decision::Unknown if stdin_is_terminal => {
-            match crate::tui::ask_project_trust(config, &root, &project_settings(config))? {
-                TrustAnswer::Permanent => {
-                    crate::trust::store(&config.home_dir, &root, true)?;
-                    config.set_project_skills_trusted(true);
-                    apply_trusted_project_config(config)
-                }
-                TrustAnswer::Session => {
-                    config.set_project_skills_trusted(true);
-                    apply_trusted_project_config(config)
-                }
-                TrustAnswer::Deny => {
-                    crate::trust::store(&config.home_dir, &root, false)?;
-                    config.set_project_skills_trusted(false);
-                    Ok(())
-                }
-            }
+            let answer = crate::tui::ask_project_trust(config, &root, &project_settings(config))?;
+            apply_answer(config, answer)
         }
         crate::trust::Decision::Unknown => {
             config.set_project_skills_trusted(false);
@@ -56,6 +42,24 @@ pub(super) fn resolve(
             Ok(())
         }
     }
+}
+
+/// Applies and, unless it is for this session only, remembers the answer to
+/// the trust question.
+pub(super) fn apply_answer(
+    config: &mut Config,
+    answer: TrustAnswer,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let trusted = answer != TrustAnswer::Deny;
+    if answer != TrustAnswer::Session {
+        let root = crate::trust::project_root(&config.work_dir);
+        crate::trust::store(&config.home_dir, &root, trusted)?;
+    }
+    config.set_project_skills_trusted(trusted);
+    if trusted {
+        apply_trusted_project_config(config)?;
+    }
+    Ok(())
 }
 
 /// Settles trust without asking or printing anything, for inspection

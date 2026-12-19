@@ -2,13 +2,13 @@
 
 ## Project
 
-Yawl is one Cargo package with a Rust 2024 library target and binary target for macOS, Linux, and Windows. It uses blocking I/O and targets Rust 1.99.0 or newer. Keep the binary small and the direct dependency count low and avoid over-engineering the codebase.
+Yawl is one Cargo package with a Rust 2024 library target and binary target for macOS, Linux, and Windows, plus the desktop app in `desktop/`, a separate workspace with its own lockfile so that building the `yawl` command never downloads its UI framework. It uses blocking I/O and targets Rust 1.99.0 or newer. Keep the binary small and the direct dependency count low and avoid over-engineering the codebase.
 
 Never spawn subagents if not explicitly requested by the user.
 
 ## Layout
 
-- `src/main.rs`: one-line binary that calls `yawl::main`. `src/lib.rs` declares every module crate-private and exports only `main`, so the compiler reports unused code
+- `src/main.rs`: one-line binary that calls `yawl::main`. `src/lib.rs` declares every module crate-private and exports only `main` and the `desktop` module, so the compiler reports unused code
 - `src/app.rs`: startup, session selection, and TUI/print-mode dispatch
 - `src/cli.rs`, `src/project_trust.rs`: argument parsing with `--help` text and output formats, and project trust resolution (the question itself is a `tui/setup.rs` screen; inspection resolves it quietly)
 - `src/print_mode.rs`: one-shot runs: prompt and bounded stdin reading, `--timeout`, the outcome, and the JSON result object. `print_mode/text.rs` streams plain text, `print_mode/json.rs` turns turn events into JSON lines, and `print_mode/report.rs` collects the final answer, tool counts, edited files, and usage from the events
@@ -23,6 +23,8 @@ Never spawn subagents if not explicitly requested by the user.
 - `src/chat/job.rs`: `RunningJob` runs a turn, `/compact`, a subagent follow-up, a browser download, or a `!` command on a worker thread that owns the `Agent`, so code that runs meanwhile cannot reach the agent. It steers and cancels the job, and settling returns the agent with what the front end should do next. Dropping it stops the job
 - `src/chat/transcript.rs`, `chat/update.rs`, `chat/search.rs`, `chat/diff.rs`, `chat/submission.rs`: transcript reduction from replayed messages and live events, turn events as owned updates, background transcript search, edit-diff calculation with context elision, and submitted messages with their staged images
 - `src/chat/shell.rs`: `!` commands on the worker thread: runs the command through `tools/user_command.rs`, decodes each output stream into the live transcript entry, records the run, and decides whether the model replies
+- `src/desktop.rs`, `src/desktop/types.rs`: everything the desktop app uses of this library. `open` leads to a `Session`, the project trust question, or provider `Setup`; the types are plain data already safe to show
+- `desktop/src/`: the window, drawn with Rune (pinned to a commit). `app.rs` holds its state and what the user's actions do, `main.rs` the layout, and the other files one part each: `sidebar.rs`, `timeline.rs` (which rows the conversation has, with the work of each turn grouped apart from its answer), `transcript.rs`, `composer.rs`, `settings.rs`, `icons.rs`, `menu.rs`, `question.rs`, `start.rs`, `remote.rs`, `git.rs`, `processes.rs`, and `subagents.rs`
 - `src/prompt.rs`: compact system prompt, skill catalog, and `AGENTS.md` instruction injection
 - `src/provider/mod.rs`: stable provider facade and re-exports
 - `src/provider/types.rs`, `streaming.rs`, `resolution.rs`, `http.rs`: provider-neutral protocol, retries, provider selection, and SSE/HTTP support
@@ -32,7 +34,7 @@ Never spawn subagents if not explicitly requested by the user.
 - `src/config.rs`: effective `Config` facade and stable re-exports
 - `src/config/types.rs`, `schema.rs`, `loading.rs`, `storage.rs`, `change.rs`: runtime types, on-disk schema, merge logic, JSON storage, and validated mutations
 - `src/tui/mod.rs`: `tui::run` facade and idle submission handling, which returns the job to start
-- `src/tui/controller.rs`: the single event loop. It hands the `Agent` to a `chat::RunningJob` for each job and takes it back when the job settles
+- `src/tui/controller.rs`: the single event loop. It hands the `Agent` to a `chat::RunningJob` for each job and takes it back when the job settles. `controller/window.rs` is the desktop app's `Session`: the same controller without a terminal, read as plain data. `picker/window.rs`, `picker/settings/window.rs`, `git/window.rs`, and `setup/window.rs` do the same for menus, the settings page, the Git dashboard, and provider setup
 - `src/tui/commands.rs`, `picker.rs`: slash-command and picker facades with dispatch and shared models
 - `src/tui/commands/table.rs`: every slash command defined once: names, `/help` and completion text, and whether it runs while busy
 - `src/tui/commands/settings.rs`, `commands/copy.rs`: settings parsing/application plus usage summaries, and transcript-to-clipboard formatting
@@ -53,7 +55,7 @@ Never spawn subagents if not explicitly requested by the user.
 - `src/tui/markdown.rs`, `highlight.rs`, `status_bar.rs`: sanitized Markdown, syntax highlighting, and configurable status rendering
 - `src/tui/theme.rs`: dark and light palettes for fixed interface colors, terminal background detection, and accent darkening on light backgrounds
 - `src/tui/tool_view.rs`: generic tool-card rendering facade
-- `src/tui/tool_view/calls.rs`, `tool_view/card.rs`: per-tool call headers and result summaries, and card painting and wrapping
+- `src/tui/tool_view/calls.rs`, `tool_view/card.rs`, `tool_view/brief.rs`: per-tool call headers and result summaries, card painting and wrapping, and what a call did as plain data for the window
 - `src/tui/git.rs`: Git dashboard entry points, shared state and geometry, and refresh coordination
 - `src/tui/git/repository.rs`, `git/jobs.rs`, `git/operations.rs`: Git subprocess execution and data loading, cancellable workers, UI result merging, and blocking repository actions
 - `src/tui/git/input.rs`, `git/init.rs`, `git/render.rs`, `git/diff.rs`: dashboard input and commit editing, repository initialization, panel rendering, and diff wrapping/highlighting
@@ -112,6 +114,7 @@ cargo test --all-targets
 cargo clippy --all-targets -- -D warnings
 cargo run -- --help
 cargo install --path .
+(cd desktop && cargo run -- PROJECT)     # the desktop app
 ```
 
 Run `cargo fmt --all` after editing Rust. After making code changes, run `cargo install --path .` before manual testing so the local `yawl` command uses the new build. Do not edit generated files under `target/`.
@@ -119,7 +122,7 @@ Run `cargo fmt --all` after editing Rust. After making code changes, run `cargo 
 ## Code rules
 
 - Follow existing module boundaries and Rust naming conventions. Organize by responsibility, not by file size alone.
-- Keep `main.rs` a one-line call into the library, and keep library modules crate-private.
+- Keep `main.rs` a one-line call into the library, and keep library modules crate-private except `desktop`.
 - Keep `agent.rs`, `provider/mod.rs`, `config.rs`, `tui/mod.rs`, `tui/git.rs`, `tui/picker.rs`, `tui/commands.rs`, `tui/render.rs`, `tui/tool_view.rs`, `tools/mod.rs`, `tools/files.rs`, `tools/web.rs`, `tools/browser.rs`, `subagent/manager.rs`, `onboarding.rs`, and `doctor.rs` as facades. Put implementation in their private child modules.
 - Preserve established public paths when moving code. Re-export from the facade instead of forcing callers to follow the internal layout.
 - Prefer sibling visibility through `pub(super)` over widening internal APIs to `pub(crate)` or `pub`.
@@ -133,6 +136,7 @@ Run `cargo fmt --all` after editing Rust. After making code changes, run `cargo 
 - Keep OS-specific code in private `unix.rs` and `windows.rs` children selected with `#[cfg(unix)]` and `#[cfg(windows)]`, or in small paired functions, and keep the logic they share testable on every platform. Gate tests that need POSIX behavior with `#[cfg(unix)]`. Windows code must at least type-check for `x86_64-pc-windows-msvc`.
 - Define slash commands only in `tui/commands/table.rs`.
 - Take the project directory from `Config::work_dir`, or a directory passed down from it. Only startup and the terminal front end may read the process's own directory: one process can serve several projects.
+- Keep behavior in the library and only drawing in `desktop/`. A feature that the terminal app gets should reach the window through a `window.rs` child, as plain data from `src/desktop/types.rs`.
 - Keep `src/chat` free of terminal code. Logic every interactive front end needs belongs there; layout, keys, menus, and the bell belong in `src/tui`.
 - Advertise `web_search` and `web_fetch` in the system prompt only when the current registry actually contains those builtins, not merely when `web_browsing` is enabled in config.
 - Keep machine-readable output stable: add JSON fields rather than renaming or removing them, print it through `crate::text::json_line`, and keep `skill_export/SKILL.md` in step with the CLI (its tests check every flag it names against `--help`).

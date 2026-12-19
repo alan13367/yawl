@@ -23,6 +23,7 @@ pub(super) mod jobs;
 mod operations;
 mod render;
 mod repository;
+pub(super) mod window;
 
 pub(super) use init::{GitInitFlow, handle_init_event, render_init};
 pub(super) use input::{clear_hover, handle_event, handle_interrupt, pointer_over_control};
@@ -179,12 +180,17 @@ struct LoadedDiff {
     /// the worktree. Such diffs are never reloaded by `refresh`.
     commit: Option<String>,
     lines: Vec<DiffLine>,
+    /// What Git printed, for a window that draws the diff itself.
+    patch: std::sync::Arc<str>,
     added: usize,
     removed: usize,
     scroll: usize,
     binary: bool,
     truncated: bool,
 }
+
+/// Added and removed lines by path, for staged changes and for the others.
+type LineCounts = std::collections::HashMap<(bool, String), (usize, usize)>;
 
 /// One row of the HISTORY section below the changed files.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -357,6 +363,7 @@ pub(super) struct GitView {
     root: PathBuf,
     status: GitStatus,
     flat: Vec<GitFile>,
+    line_counts: LineCounts,
     selected: usize,
     /// Offset in rendered rows, including section headers.
     file_scroll: usize,
@@ -440,6 +447,7 @@ impl GitView {
             root,
             status,
             flat,
+            line_counts: LineCounts::new(),
             selected: 0,
             file_scroll: 0,
             focus: GitFocus::Files,

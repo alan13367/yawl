@@ -18,7 +18,7 @@ use crate::agent::{Agent, PlanPhase, TurnRequest};
 use crate::provider::UsageSummary;
 
 pub(crate) use diff::{DiffKind, DiffLine, edit_diff};
-pub(crate) use job::{Job, RunningJob};
+pub(crate) use job::{Job, RunningJob, Wake};
 pub(crate) use submission::{AttachedImage, StagedImage, Submission};
 #[cfg(test)]
 pub(crate) use transcript::TranscriptEvent;

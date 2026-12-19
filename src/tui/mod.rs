@@ -48,6 +48,8 @@ use crate::agent::{Agent, TurnRequest};
 use crate::chat::{Job, Submission};
 use crate::error::Error;
 
+pub use self::controller::Session;
+pub use self::setup::Setup;
 pub(crate) use self::setup::{TrustAnswer, ask_project_trust, run_setup};
 
 use self::commands::{

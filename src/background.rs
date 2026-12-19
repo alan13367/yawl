@@ -81,6 +81,15 @@ impl BackgroundStatus {
         }
     }
 
+    /// Whether it ended in a way the user did not ask for.
+    pub(crate) fn has_failed(&self) -> bool {
+        match self {
+            Self::Exited(code) => *code != 0,
+            Self::Signaled | Self::TimedOut | Self::Failed(_) => true,
+            Self::Starting | Self::Running | Self::Stopping | Self::Stopped => false,
+        }
+    }
+
     pub(crate) fn detail(&self) -> String {
         match self {
             Self::Exited(code) => format!("exited with code {code}"),

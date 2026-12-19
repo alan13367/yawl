@@ -1,0 +1,19 @@
+[package]
+name = "yawl-desktop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+publish = false
+
+# Its own workspace, so building the `yawl` command never downloads Rune.
+[workspace]
+
+[dependencies]
+yawl = { path = ".." }
+rune = { git = "https://github.com/anomalyco/rune", rev = "7fca48d6336c57deee185f34d11bdedbe36d8d48" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "7fca48d6336c57deee185f34d11bdedbe36d8d48", default-features = false, features = ["markdown", "menu", "shell-layout", "syntax"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

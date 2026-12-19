@@ -290,7 +290,7 @@ fn find_preset(config: &Config, name: &str) -> Result<crate::subagent::AgentPres
 
 /// Rejects a model whose provider prefix names no configured provider
 /// before a session is created for it.
-fn ensure_resolvable(config: &Config, model: &str) -> Result<(), Error> {
+pub(crate) fn ensure_resolvable(config: &Config, model: &str) -> Result<(), Error> {
     if crate::model::is_resolvable(config, model) {
         return Ok(());
     }

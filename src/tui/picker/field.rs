@@ -104,6 +104,19 @@ impl PickerField {
         self.error.as_deref().unwrap_or(&self.help)
     }
 
+    /// The field for a front end that draws it itself.
+    pub(super) fn to_plain(&self) -> crate::desktop::Field {
+        crate::desktop::Field {
+            label: self.label.clone(),
+            message: self.message().to_string(),
+            invalid: self.error.is_some(),
+            placeholder: self.placeholder.clone(),
+            value: self.value.clone(),
+            secret: self.secret,
+            multiline: false,
+        }
+    }
+
     /// Replaces the value, as a line prompt does with what was typed.
     pub(in crate::tui) fn set_value(&mut self, text: &str) {
         self.value = clean(text);

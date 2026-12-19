@@ -198,6 +198,55 @@ impl Editor {
         self.buffer.iter().collect()
     }
 
+    /// The cursor as a byte offset into [`Self::text`].
+    pub(super) fn cursor_offset(&self) -> usize {
+        self.buffer[..self.cursor]
+            .iter()
+            .map(|character| character.len_utf8())
+            .sum()
+    }
+
+    /// Takes over text edited in another text field, with the cursor at byte
+    /// `offset`. Attached images stay as long as their markers do.
+    pub(super) fn set_text(&mut self, text: &str, offset: usize) {
+        if self.text() != text {
+            self.leave_history();
+            self.buffer = text.chars().collect();
+            let mut from = 0;
+            self.images.retain_mut(|attached| {
+                let marker = attached.image.marker().chars().collect::<Vec<_>>();
+                let found = self.buffer[from..]
+                    .windows(marker.len())
+                    .position(|window| window == marker);
+                if let Some(start) = found {
+                    attached.start = from + start;
+                    from = attached.end();
+                }
+                found.is_some()
+            });
+        }
+        self.cursor = text
+            .char_indices()
+            .take_while(|(index, _)| *index < offset)
+            .count();
+    }
+
+    /// Whether Up and Down are walking through earlier prompts.
+    pub(super) fn recalls_history(&self) -> bool {
+        self.history_index.is_some()
+    }
+
+    /// Takes the draft as it is, to put back with
+    /// [`Self::restore_submission`].
+    pub(super) fn set_aside(&mut self) -> Option<Submission> {
+        if self.is_empty() {
+            return None;
+        }
+        let draft = Submission::new(self.text(), std::mem::take(&mut self.images));
+        self.clear();
+        Some(draft)
+    }
+
     pub(super) fn next_image_id(&self) -> usize {
         self.images
             .iter()

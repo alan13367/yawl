@@ -4,6 +4,7 @@
 //! private children own per-tool call content (`calls`) and card painting and
 //! wrapping (`card`).
 
+mod brief;
 mod calls;
 mod card;
 
@@ -14,6 +15,7 @@ use serde_json::Value;
 use crate::chat::{DiffKind, DiffLine};
 
 use super::theme;
+pub(super) use brief::brief;
 pub(super) use calls::home_relative;
 use calls::{
     bool_arg, capitalize_label, define_tool_lines, parse_background_output, parse_background_start,
@@ -128,7 +130,48 @@ pub(super) fn render_labeled(
     expanded: bool,
 ) -> Vec<String> {
     let width = width.max(8);
-    let content_width = card_content_width(width);
+    let lines = card_lines(
+        name,
+        args,
+        output,
+        is_error,
+        running,
+        elapsed,
+        labels,
+        card_content_width(width),
+        expanded,
+    );
+    let palette = theme::palette();
+    let background = if is_error {
+        palette.card_error
+    } else if name == "read_skill" {
+        palette.card_skill
+    } else if name == crate::tools::DEFINE_TOOL_NAME && !running {
+        palette.card_toolsmith
+    } else if name == crate::tools::USER_INPUT_TOOL_NAME {
+        palette.card_question
+    } else if running {
+        palette.card_running
+    } else {
+        palette.card_success
+    };
+
+    paint_card(lines, background, width, expanded)
+}
+
+/// What a card says, before it is wrapped and painted.
+#[expect(clippy::too_many_arguments)]
+fn card_lines(
+    name: &str,
+    args: &str,
+    output: &str,
+    is_error: bool,
+    running: bool,
+    elapsed: Option<Duration>,
+    labels: &[SubagentLabel],
+    content_width: usize,
+    expanded: bool,
+) -> Vec<ToolLine> {
     let parsed = serde_json::from_str::<Value>(args).ok();
     let background_start = name == "shell" && bool_arg(parsed.as_ref(), "background") == Some(true);
     let background_details = if background_start && !is_error && !running {
@@ -246,23 +289,34 @@ pub(super) fn render_labeled(
             lines.push(ToolLine::new(hint, Tone::Muted));
         }
     }
+    lines
+}
 
-    let palette = theme::palette();
-    let background = if is_error {
-        palette.card_error
-    } else if name == "read_skill" {
-        palette.card_skill
-    } else if name == crate::tools::DEFINE_TOOL_NAME && !running {
-        palette.card_toolsmith
-    } else if name == crate::tools::USER_INPUT_TOOL_NAME {
-        palette.card_question
-    } else if running {
-        palette.card_running
-    } else {
-        palette.card_success
-    };
-
-    paint_card(lines, background, width, expanded)
+/// The whole card as lines without a width, for front ends that wrap text
+/// themselves and show whether the call runs or failed in their own way.
+pub(super) fn plain_lines(
+    name: &str,
+    args: &str,
+    output: &str,
+    is_error: bool,
+    running: bool,
+    labels: &[SubagentLabel],
+) -> Vec<ToolLine> {
+    const UNWRAPPED: usize = 4096;
+    let mut lines = card_lines(
+        name, args, output, is_error, running, None, labels, UNWRAPPED, true,
+    );
+    lines.retain(|line| line.tone != Tone::Muted || !line.text.contains("Ctrl+O or click to "));
+    for line in &mut lines {
+        if line.tone == Tone::Header {
+            for status in ["  [running]", "  [error]"] {
+                if let Some(text) = line.text.strip_suffix(status) {
+                    line.text.truncate(text.len());
+                }
+            }
+        }
+    }
+    lines
 }
 
 /// Compact human elapsed time: `42s`, `3m 07s`, `1h 04m`.

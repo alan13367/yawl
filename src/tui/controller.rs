@@ -6,10 +6,14 @@
 //! construction: busy commands act on the config snapshot in the running job,
 //! which is handed back when the job settles.
 
+mod window;
+
+pub use window::Session;
+
 use std::io::Read;
 
 use crate::agent::{Agent, TurnRequest};
-use crate::chat::{Job, RunningJob, Submission};
+use crate::chat::{Job, RunningJob, Submission, Wake};
 use crate::error::Error;
 
 use super::commands::{
@@ -47,6 +51,8 @@ struct Controller<R> {
     terminal: Terminal,
     events: EventReader<R>,
     needs_draw: bool,
+    /// Called when a job has news, for a front end that sleeps meanwhile.
+    wake: Option<Wake>,
     /// Last, so the terminal is restored before a job that an error cut
     /// short is waited for.
     busy: Option<Busy>,
@@ -73,6 +79,7 @@ pub(super) fn run<R: Read>(
         terminal,
         events,
         needs_draw: true,
+        wake: None,
         busy: None,
     };
     controller.run()?;
@@ -85,18 +92,8 @@ pub(super) fn run<R: Read>(
 impl<R: Read> Controller<R> {
     fn run(&mut self) -> Result<(), Error> {
         loop {
-            if self.busy.is_some() {
-                self.sync_job_view();
-                if self.job_finished() {
-                    self.finish_job()?;
-                    continue;
-                }
-            } else {
-                match self.start_idle_work()? {
-                    Some(Flow::Quit) => return Ok(()),
-                    Some(Flow::Continue) => continue,
-                    None => {}
-                }
+            if let Flow::Quit = self.catch_up()? {
+                return Ok(());
             }
             if self.needs_draw || self.terminal.size_changed() {
                 self.draw()?;
@@ -107,6 +104,26 @@ impl<R: Read> Controller<R> {
             }
             if let Some(busy) = &mut self.busy {
                 busy.job.forward_reasoning();
+            }
+        }
+    }
+
+    /// Applies a job's progress, settles finished jobs, and starts what
+    /// waited for them, until there is nothing left to do now.
+    fn catch_up(&mut self) -> Result<Flow, Error> {
+        loop {
+            if self.busy.is_some() {
+                self.sync_job_view();
+                if !self.job_finished() {
+                    return Ok(Flow::Continue);
+                }
+                self.finish_job()?;
+            } else {
+                match self.start_idle_work()? {
+                    Some(Flow::Quit) => return Ok(Flow::Quit),
+                    Some(Flow::Continue) => {}
+                    None => return Ok(Flow::Continue),
+                }
             }
         }
     }
@@ -182,7 +199,7 @@ impl<R: Read> Controller<R> {
             self.state.scroll_offset = 0;
         }
         let pickers = ActivePickers::from_agent(&agent);
-        let job = RunningJob::start(agent, job, &mut self.state.chat)?;
+        let job = RunningJob::start(agent, job, &mut self.state.chat, self.wake.clone())?;
         self.busy = Some(Busy { job, pickers });
         self.draw()
     }
@@ -215,6 +232,10 @@ impl<R: Read> Controller<R> {
         self.state.question = None;
         if settled.rebuilt {
             self.state.render_cache.invalidate();
+        }
+        if settled.paused {
+            self.state
+                .notice("Waiting messages paused. Use /unqueue and Enter to send them when ready.");
         }
         for notice in settled.notices {
             self.state.notice(notice);

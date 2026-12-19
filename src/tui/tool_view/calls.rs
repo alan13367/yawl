@@ -492,7 +492,7 @@ pub(super) fn render_question_answers(args: Option<&Value>, output: &str) -> Opt
     Some(lines)
 }
 
-fn string_arg<'a>(args: Option<&'a Value>, key: &str) -> Option<&'a str> {
+pub(super) fn string_arg<'a>(args: Option<&'a Value>, key: &str) -> Option<&'a str> {
     args?.get(key)?.as_str()
 }
 
@@ -584,7 +584,7 @@ pub(super) fn parse_background_stop(output: &str) -> Option<String> {
         .map(|(_, status)| capitalize_label(status))
 }
 
-fn labeled_id(id: &str, labels: &[SubagentLabel]) -> String {
+pub(super) fn labeled_id(id: &str, labels: &[SubagentLabel]) -> String {
     labels
         .iter()
         .find(|label| label.id == id)
@@ -594,14 +594,14 @@ fn labeled_id(id: &str, labels: &[SubagentLabel]) -> String {
         .to_string()
 }
 
-fn arg_ids(args: Option<&Value>) -> Vec<&str> {
+pub(super) fn arg_ids(args: Option<&Value>) -> Vec<&str> {
     args.and_then(|args| args.get("ids"))
         .and_then(Value::as_array)
         .map(|values| values.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default()
 }
 
-fn join_labels(ids: &[&str], labels: &[SubagentLabel]) -> String {
+pub(super) fn join_labels(ids: &[&str], labels: &[SubagentLabel]) -> String {
     ids.iter()
         .map(|id| labeled_id(id, labels))
         .collect::<Vec<_>>()
@@ -672,7 +672,7 @@ fn edit_location(output: &str) -> Option<String> {
     }
 }
 
-fn generic_summary(args: Option<&Value>, raw_args: &str) -> String {
+pub(super) fn generic_summary(args: Option<&Value>, raw_args: &str) -> String {
     if let Some(args) = args {
         for key in ["path", "query", "pattern", "command"] {
             if let Some(value) = args.get(key).and_then(Value::as_str) {
@@ -686,7 +686,7 @@ fn generic_summary(args: Option<&Value>, raw_args: &str) -> String {
     raw_args.to_string()
 }
 
-fn display_path(path: &str) -> String {
+pub(super) fn display_path(path: &str) -> String {
     // The terminal front end always works in the process's directory. Models
     // may spell it through a symlink, so both spellings count.
     let cwd = std::env::current_dir().ok();
@@ -703,7 +703,7 @@ fn display_path(path: &str) -> String {
 
 /// What the browser card shows for its `open` argument: a `file://` address
 /// as the path it names, shortened like any other path.
-fn display_open(open: &str) -> String {
+pub(super) fn display_open(open: &str) -> String {
     crate::tools::browser::file_url_path(open)
         .map_or_else(|| open.to_string(), |path| display_path(&path))
 }

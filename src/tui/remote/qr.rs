@@ -45,8 +45,7 @@ impl QrCode {
         Some(code)
     }
 
-    #[cfg(test)]
-    fn size(&self) -> usize {
+    pub(super) fn size(&self) -> usize {
         self.size
     }
 

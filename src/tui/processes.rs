@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use crate::background::{
-    BackgroundProcessManager, BackgroundSnapshot, BackgroundStatus, OutputStream,
+    BackgroundDetail, BackgroundProcessManager, BackgroundSnapshot, BackgroundStatus, OutputStream,
 };
 use crate::subagent::format_duration;
 
@@ -416,6 +416,18 @@ fn process_columns(width: usize) -> Vec<ProcessColumn> {
             ),
         ]
     }
+}
+
+/// What a command printed, without saying which stream it came from.
+pub(super) fn log_text(detail: &BackgroundDetail) -> String {
+    let mut text = String::new();
+    if detail.oldest_cursor > 0 {
+        text.push_str("[earlier output discarded]\n");
+    }
+    for chunk in &detail.logs {
+        text.push_str(&chunk.text);
+    }
+    text
 }
 
 fn render_logs(

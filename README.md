@@ -167,6 +167,33 @@ Only the device currently in control can type. When another device connects, the
 
 While a device has control, the host terminal shows a lock screen and ignores input. Press `Ctrl+C` there to end remote control and take back the terminal. While remote control runs, the host's `Ctrl+C` never raises an interrupt signal, so it cannot cancel work the device started. `/remote off` from either side stops it, even during a turn, and a new `/remote` requires pairing again. Traffic stays inside your tailnet, encrypted by WireGuard, but anyone with the code can run tools as you.
 
+### Desktop app
+
+The desktop app shows the same sessions in a native window instead of a terminal. It shares the configuration, sessions, tools, and slash commands with the `yawl` command, and draws with [Rune](https://github.com/anomalyco/rune) on the GPU. Build it from this repository:
+
+```sh
+cd desktop
+cargo run --release -- ~/path/to/project
+```
+
+Without a path it opens the current folder, or asks for one when started from the desktop. The sidebar lists the project's sessions, and `/ps` and `/subagents` open beside the conversation.
+
+- **Chat** folds what a turn did (thoughts, tool calls, remarks on the way) into one line above the answer, such as "Worked for 42s · edited 2 files · ran 4 commands". It is open while the turn runs, and a click opens it again. A list of the changed files follows the answer.
+- **Changes** (`/git`) lists staged, changed, and new files with their line counts, next to the commit box and the history. Diffs show unified or split, with long lines wrapped on request.
+- **Settings** (`/settings`) shows each section as a page. Fields are saved with `Return`. White, the default accent color, shows as blue in the window.
+- The composer shows the model, the reasoning effort, and how full the context is, and adds files or starts a plan with a click.
+
+| Keys | Action |
+| --- | --- |
+| `Return` | Send, or steer the running turn |
+| `Tab` | Complete a command or file, or queue the message while a turn runs |
+| `Esc` | Close a menu or stop the turn |
+| `⌘N`, `⌘O` | New session, open another project |
+| `⌘F`, `⌘G` | Search the conversation, switch between chat and changes |
+| `⇧⌘M`, `⌘,` | Choose a model, open settings |
+
+Use `Ctrl` instead of `⌘` outside macOS.
+
 ## Models and configuration
 
 Yawl reads `~/.yawl/config.json` and then `./.yawl/config.json`; project settings override global settings. All fields are optional. Use `/settings` for interactive editing or `/settings reload` after editing files. Invalid values are reported with their file and field; `yawl --doctor` can help repair them.

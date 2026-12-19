@@ -2,7 +2,6 @@
 //! composer, streams its output into the live transcript entry, and records
 //! the run so the model can reply to it.
 
-use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::agent::Agent;
@@ -10,6 +9,7 @@ use crate::tools::exec::OutputKind;
 use crate::tools::user_command;
 
 use super::Update;
+use super::job::Progress;
 
 /// Runs `script` and records it. Output goes to `progress` as it arrives.
 /// `Ok` carries a warning when the run's `/undo` checkpoint failed; `Err`
@@ -17,7 +17,7 @@ use super::Update;
 pub(super) fn run(
     agent: &mut Agent,
     script: &str,
-    progress: &Sender<Update>,
+    progress: &Progress,
 ) -> Result<Option<String>, String> {
     let output_dir = agent.config().home_dir.join("artifacts/tool-output");
     let work_dir = agent.config().work_dir.clone();
@@ -29,7 +29,7 @@ pub(super) fn run(
             .unwrap_or_else(PoisonError::into_inner)
             .decode(kind, bytes);
         if !text.is_empty() {
-            let _ = live.send(Update::ShellOutput(text));
+            live.send(Update::ShellOutput(text));
         }
     });
     let output = crate::cancellation::scope(&agent.cancellation_token(), || {

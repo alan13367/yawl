@@ -438,8 +438,8 @@ fn shell_commands_typed_while_busy_wait_in_the_queue_instead_of_steering() {
     let running = Job::Shell {
         script: "sleep 60".into(),
     };
-    let job =
-        crate::chat::RunningJob::start(agent, running, &mut state.chat).expect("the job starts");
+    let job = crate::chat::RunningJob::start(agent, running, &mut state.chat, None)
+        .expect("the job starts");
     let pasted = format!("!not a command{}", " pasted".repeat(100));
     for text in ["!cargo test", "/compact", "check the failing test", &pasted] {
         editor.paste(text);

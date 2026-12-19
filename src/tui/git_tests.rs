@@ -1203,6 +1203,7 @@ fn diff_pane_wraps_long_lines_and_anchors_first_change() {
             kind: DiffKind::Added,
             text: long.clone(),
         }],
+        patch: "".into(),
         added: 1,
         removed: 0,
         scroll: SCROLL_ANCHOR_PENDING,
