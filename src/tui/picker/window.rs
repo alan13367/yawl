@@ -1,6 +1,6 @@
 //! Pickers as plain menus for a window, which draws them itself.
 
-use crate::desktop::{Field, Menu, MenuAction, MenuRow};
+use crate::desktop::{Field, Menu, MenuAction, MenuRow, Pick};
 use crate::text::{Tabs, sanitize_line};
 use crate::tui::events::Key;
 
@@ -8,8 +8,12 @@ use super::{Picker, PickerAction, PickerEdit, PickerItem};
 
 impl Picker {
     /// `draft` is the composer's text, which holds a queued message while it
-    /// is edited.
-    pub(in crate::tui) fn menu(&self, draft: &str) -> Menu {
+    /// is edited. `current` tells which choices are in use.
+    pub(in crate::tui) fn menu(
+        &self,
+        draft: &str,
+        current: impl Fn(&PickerAction) -> bool,
+    ) -> Menu {
         let field = self.editing.as_ref().map(|edit| match edit {
             PickerEdit::Field(field) => field.to_plain(),
             PickerEdit::Queued(index) => Field {
@@ -24,16 +28,38 @@ impl Picker {
         });
         Menu {
             title: plain(&self.title),
-            rows: self.items.iter().map(row).collect(),
+            rows: self
+                .items
+                .iter()
+                .map(|item| row(item, current(&item.action)))
+                .collect(),
             selected: self.selected,
             filter: self.filter.as_ref().map(|filter| filter.query.clone()),
             field,
             about_conversation: super::picker_is_plan_handoff(self),
+            picks: self.picks(),
             multiple: self
                 .items
                 .iter()
                 .any(|item| matches!(item.action, PickerAction::ConnectToggleReasoning(_))),
         }
+    }
+
+    /// Whether this chooses a model or how hard it thinks, or is a step of it.
+    pub(in crate::tui) fn picks(&self) -> Option<Pick> {
+        self.items.iter().find_map(|item| match &item.action {
+            PickerAction::SwitchModel(_)
+            | PickerAction::SaveModel(_)
+            | PickerAction::EditModel { .. }
+            | PickerAction::RemoveModel { .. } => Some(Pick::Model),
+            PickerAction::ApplySetting { argument, .. }
+                if argument.starts_with("subagent_model ") =>
+            {
+                Some(Pick::Model)
+            }
+            PickerAction::SetReasoning { .. } => Some(Pick::Reasoning),
+            _ => None,
+        })
     }
 
     /// Applies what happened to the menu. Returns the key that does the rest.
@@ -77,7 +103,7 @@ impl Picker {
     }
 }
 
-fn row(item: &PickerItem) -> MenuRow {
+fn row(item: &PickerItem, current: bool) -> MenuRow {
     let queued = matches!(item.action, PickerAction::SendQueued(_));
     let status_item = matches!(item.action, PickerAction::OpenStatusBarItem { .. });
     let swatch = match item.action {
@@ -89,6 +115,7 @@ fn row(item: &PickerItem) -> MenuRow {
     MenuRow {
         label: plain(&item.label),
         description: without_key_hint(&plain(&item.description)),
+        current,
         swatch,
         can_edit: queued,
         can_move: queued || status_item,

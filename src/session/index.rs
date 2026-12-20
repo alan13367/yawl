@@ -50,6 +50,9 @@ fn signature(path: &Path) -> Option<Signature> {
     })
 }
 
+/// Enough for the sessions of every project, which the desktop app lists.
+const MAX_HEADERS: usize = 4096;
+
 #[derive(Default)]
 struct HeaderCache(HashMap<PathBuf, (Signature, SessionHeader)>);
 
@@ -64,7 +67,7 @@ impl HeaderCache {
     fn insert(&mut self, path: &Path, signature: Signature, header: SessionHeader) {
         // A picker needs little metadata. Bound retained entries even when
         // projects or session files disappear during this process's lifetime.
-        if self.0.len() >= 256 && !self.0.contains_key(path) {
+        if self.0.len() >= MAX_HEADERS && !self.0.contains_key(path) {
             self.0.clear();
         }
         self.0.insert(path.to_path_buf(), (signature, header));

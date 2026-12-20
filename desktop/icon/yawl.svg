@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- The two sails of a yawl: a tall main sail, and a small one behind it. -->
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#262a35"/>
+      <stop offset="1" stop-color="#0b0d13"/>
+    </linearGradient>
+    <radialGradient id="water" cx=".5" cy="1.05" r=".85">
+      <stop offset="0" stop-color="#2a55ff" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#2a55ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="main" x1=".75" y1="0" x2=".2" y2="1">
+      <stop offset="0" stop-color="#fff"/>
+      <stop offset="1" stop-color="#d3dfff"/>
+    </linearGradient>
+    <linearGradient id="small" x1=".6" y1="0" x2=".35" y2="1">
+      <stop offset="0" stop-color="#62a8ff"/>
+      <stop offset="1" stop-color="#1d52ff"/>
+    </linearGradient>
+    <linearGradient id="rim" x1=".6" y1="0" x2=".3" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".75"/>
+      <stop offset=".55" stop-color="#fff" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".3"/>
+    </linearGradient>
+  </defs>
+  <path d="M640.6 100.0C722.2 100.0 763.0 100.0 799.8 112.1L806.9 113.9C854.9 131.3 892.7 169.1 910.1 217.1C924.0 261.0 924.0 301.8 924.0 383.4L924.0 640.6C924.0 722.2 924.0 763.0 911.9 799.8L910.1 806.9C892.7 854.9 854.9 892.7 806.9 910.1C763.0 924.0 722.2 924.0 640.6 924.0L383.4 924.0C301.8 924.0 261.0 924.0 224.2 911.9L217.1 910.1C169.1 892.7 131.3 854.9 113.9 806.9C100.0 763.0 100.0 722.2 100.0 640.6L100.0 383.4C100.0 301.8 100.0 261.0 112.1 224.2L113.9 217.1C131.3 169.1 169.1 131.3 217.1 113.9C261.0 100.0 301.8 100.0 383.4 100.0Z" fill="url(#night)"/>
+  <path d="M640.6 100.0C722.2 100.0 763.0 100.0 799.8 112.1L806.9 113.9C854.9 131.3 892.7 169.1 910.1 217.1C924.0 261.0 924.0 301.8 924.0 383.4L924.0 640.6C924.0 722.2 924.0 763.0 911.9 799.8L910.1 806.9C892.7 854.9 854.9 892.7 806.9 910.1C763.0 924.0 722.2 924.0 640.6 924.0L383.4 924.0C301.8 924.0 261.0 924.0 224.2 911.9L217.1 910.1C169.1 892.7 131.3 854.9 113.9 806.9C100.0 763.0 100.0 722.2 100.0 640.6L100.0 383.4C100.0 301.8 100.0 261.0 112.1 224.2L113.9 217.1C131.3 169.1 169.1 131.3 217.1 113.9C261.0 100.0 301.8 100.0 383.4 100.0Z" fill="url(#water)"/>
+  <g stroke-linejoin="round" stroke-width="20">
+    <path d="M570 230C410 344 280 526 244 752C360 784 476 782 586 752C568 584 562 406 570 230Z" fill="url(#main)" stroke="url(#main)"/>
+    <g opacity=".84">
+      <path d="M624 422C726 494 784 604 780 736C688 782 570 788 468 752C554 678 610 562 624 422Z" fill="url(#small)" stroke="url(#small)"/>
+    </g>
+    <path d="M624 422C726 494 784 604 780 736C688 782 570 788 468 752C554 678 610 562 624 422Z" fill="none" stroke="url(#rim)" stroke-width="7"/>
+  </g>
+</svg>

@@ -3,14 +3,15 @@
 //! the window reads plain data and passes on what the user does.
 
 use std::io;
-use std::time::{Duration, Instant, SystemTime};
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crate::agent::{Agent, PlanPhase};
 use crate::chat::{DiffLine, Entry as Shown, Submission, Wake};
 use crate::config::{Config, Theme as ThemeSetting, UiColor};
 use crate::desktop::{
-    Choice, Completion, DraftKey, Earlier, Entry, Git, GitAction, GitSetup, Line, Menu, MenuAction,
-    Panel, Process, Question, Remote, Setting, SettingChange, Step, Subagent, SubagentLog, Theme,
+    Choice, Completion, DraftKey, Entry, Git, GitAction, GitSetup, Line, Menu, MenuAction, Panel,
+    Pick, Process, Question, Remote, Setting, SettingChange, Step, Subagent, SubagentLog, Theme,
     Tone, Tool, ToolStatus, Waiting, Welcome,
 };
 use crate::error::Error;
@@ -22,7 +23,9 @@ use super::super::commands::delete_session;
 use super::super::completion::{menu_rows, sync_completion_filter};
 use super::super::events::{Event, EventReader, Key};
 use super::super::input::{EditAction, Editor};
-use super::super::picker::{Picker, PickerEdit, settings_category_picker, settings_window};
+use super::super::picker::{
+    Picker, PickerAction, PickerEdit, settings_category_picker, settings_window,
+};
 use super::super::remote::{self, RemoteInput};
 use super::super::state::{QuestionInput, ViewState};
 use super::super::terminal::Terminal;
@@ -38,16 +41,14 @@ const CLOCK_POLL: Duration = Duration::from_millis(500);
 /// How often an open Git panel looks for changes made elsewhere.
 const GIT_POLL: Duration = Duration::from_secs(2);
 const STATUS_WIDTH: usize = 400;
-const EARLIER_SESSIONS: usize = 100;
 
 /// A conversation in one project. Turns run on their own thread, and dropping
 /// the session stops a running turn and everything the session started.
 pub struct Session {
     controller: Controller<RemoteInput<io::Empty>>,
     completions: Vec<Completion>,
-    earlier: Vec<Earlier>,
-    /// The session and state `earlier` was read for.
-    earlier_for: (String, bool),
+    /// The session's id, also while a turn has the agent.
+    id: String,
     /// The draft, while the composer's editor holds a queued message.
     draft: Option<Submission>,
     panel: Option<Panel>,
@@ -80,8 +81,7 @@ impl Session {
                 busy: None,
             },
             completions: Vec::new(),
-            earlier: Vec::new(),
-            earlier_for: (String::new(), false),
+            id: String::new(),
             draft: None,
             panel: None,
             copied: None,
@@ -95,8 +95,14 @@ impl Session {
     /// Applies what happened since the last call and starts work that was
     /// waiting. Returns whether there is anything new to show.
     pub fn poll(&mut self) -> bool {
+        let quiet = self.controller.state.picker.is_none();
         let result = self.controller.advance();
         self.check(result);
+        // A change of model that waited for the turn to end. A controlling
+        // device still gets the question, as a terminal would.
+        if quiet && !self.controller.terminal.remote().snapshot().controlled {
+            self.skip_reasoning();
+        }
         self.settle();
         std::mem::take(&mut self.controller.needs_draw)
     }
@@ -135,7 +141,7 @@ impl Session {
 
     /// Changes when another session takes this one's place.
     pub fn id(&self) -> &str {
-        &self.earlier_for.0
+        &self.id
     }
 
     pub fn is_running(&self) -> bool {
@@ -185,9 +191,14 @@ impl Session {
         Some(started.elapsed())
     }
 
-    /// How hard the model thinks, when it lets that be chosen.
+    /// How hard the model thinks, when it lets that be chosen. `default`
+    /// leaves it to the provider.
     pub fn reasoning_effort(&self) -> Option<&str> {
-        self.controller.state.chat.reasoning_effort.as_deref()
+        let chat = &self.controller.state.chat;
+        chat.reasoning_effort.as_deref().or_else(|| {
+            let efforts = crate::model::reasoning_efforts(self.config()?, &chat.model);
+            (!efforts.is_empty()).then_some("default")
+        })
     }
 
     /// Tokens the conversation takes, and how many fit.
@@ -496,7 +507,21 @@ impl Session {
 
     pub fn menu(&self) -> Option<Menu> {
         let picker = self.controller.state.picker.as_ref()?;
-        Some(picker.menu(&self.controller.editor.text()))
+        let config = self.config();
+        let current = |action: &PickerAction| match action {
+            PickerAction::SwitchModel(model) => *model == self.controller.state.chat.model,
+            PickerAction::SaveModel(model) => {
+                config.is_some_and(|config| config.model.as_ref() == Some(model))
+            }
+            PickerAction::ApplySetting { argument, .. } => config.is_some_and(|config| {
+                argument.strip_prefix("subagent_model ") == Some(config.subagent_model.as_str())
+            }),
+            PickerAction::SetReasoning { effort, .. } => {
+                config.is_some_and(|config| config.reasoning_effort == *effort)
+            }
+            _ => false,
+        };
+        Some(picker.menu(&self.controller.editor.text(), current))
     }
 
     pub fn act_on_menu(&mut self, action: MenuAction) {
@@ -507,9 +532,12 @@ impl Session {
             self.controller.editor.set_text(text, end);
             return;
         }
+        let before = self.selection();
+        let entries = self.entry_count();
         let Some(picker) = &mut self.controller.state.picker else {
             return;
         };
+        let picks = picker.picks();
         if matches!(action, MenuAction::Edit(_)) {
             self.draft = self.controller.editor.set_aside();
         }
@@ -520,7 +548,40 @@ impl Session {
             }
             None => super::sync_color_preview(&mut self.controller.state),
         }
+        if picks == Some(Pick::Model) {
+            self.skip_reasoning();
+        }
+        // The buttons already show what was chosen.
+        if picks.is_some() && self.selection() != before {
+            self.hide_notices(entries);
+        }
         self.settle();
+    }
+
+    /// The model and the effort in use.
+    fn selection(&self) -> (String, Option<String>) {
+        let chat = &self.controller.state.chat;
+        (chat.model.clone(), chat.reasoning_effort.clone())
+    }
+
+    /// Hides the notices from the item at `start` on.
+    fn hide_notices(&mut self, start: usize) {
+        let transcript = &mut self.controller.state.chat.transcript;
+        for index in start..transcript.entries().len() {
+            if let Some(Shown::Notice(text)) = transcript.entry(index) {
+                let text = text.clone();
+                transcript.hide_notice(index, &text);
+            }
+        }
+    }
+
+    /// Drops the question a terminal asks after a change of model. A window
+    /// always shows the button that answers it.
+    fn skip_reasoning(&mut self) {
+        let picker = &mut self.controller.state.picker;
+        if picker.as_ref().and_then(Picker::picks) == Some(Pick::Reasoning) {
+            *picker = None;
+        }
     }
 
     /// The sections of the settings page, each with what is in it.
@@ -636,18 +697,44 @@ impl Session {
 
     // Sessions.
 
-    /// Sessions in this project, most recently used first.
-    pub fn earlier(&self) -> &[Earlier] {
-        &self.earlier
+    /// The folder the session works in.
+    pub fn folder(&self) -> &Path {
+        &self.controller.state.work_dir
     }
 
-    /// Deletes a session without asking. Does nothing while a turn runs.
-    pub fn delete(&mut self, id: &str) {
+    /// Whether ending the session would stop something: a turn, a subagent, a
+    /// background command, or another device's control.
+    pub fn is_working(&self) -> bool {
+        let state = &self.controller.state;
+        self.is_running()
+            || state.subagent_manager.active_count() > 0
+            || state.background_active_count > 0
+            || self.remote().is_some()
+    }
+
+    /// Opens another session of the project, which then shows for itself that
+    /// it is open.
+    pub fn resume(&mut self, id: &str) {
+        self.command(&format!("/resume {id}"));
+        let transcript = &mut self.controller.state.chat.transcript;
+        let said = format!("Resumed session {id}");
+        for index in 0..transcript.entries().len() {
+            if let Some(Shown::Notice(text)) = transcript.entry(index)
+                && text.starts_with(&said)
+            {
+                let text = text.clone();
+                transcript.hide_notice(index, &text);
+            }
+        }
+    }
+
+    /// Deletes this session without asking and starts a new one. Does nothing
+    /// while a turn runs.
+    pub fn delete(&mut self) {
         if let Some(agent) = &mut self.controller.agent {
             let state = &mut self.controller.state;
-            delete_session(agent, id, state);
+            delete_session(agent, &self.id, state);
             state.picker = None;
-            self.earlier_for.0.clear();
             self.settle();
         }
     }
@@ -851,7 +938,6 @@ impl Session {
             editor,
             terminal,
             agent,
-            busy,
             ..
         } = &mut self.controller;
         let controlled = terminal.remote().snapshot().controlled;
@@ -889,14 +975,10 @@ impl Session {
             detail: line(&detail),
         };
         self.completions = rows.into_iter().map(row).collect();
-        if let Some(agent) = agent {
-            let now = (agent.session_id().to_string(), busy.is_some());
-            if self.earlier_for != now {
-                self.earlier = earlier(agent);
-                self.earlier_for = now;
-            }
-        } else {
-            self.earlier_for.1 = true;
+        if let Some(agent) = agent
+            && agent.session_id() != self.id
+        {
+            self.id = agent.session_id().to_string();
         }
     }
 }
@@ -1100,38 +1182,5 @@ fn subagent_log(snapshot: &SubagentSnapshot) -> SubagentLog {
         waiting: steers
             .chain(snapshot.queued_messages.iter().map(waiting(false)))
             .collect(),
-    }
-}
-
-fn earlier(agent: &Agent) -> Vec<Earlier> {
-    let dirs = agent.config().session_dirs(&agent.config().work_dir);
-    let sessions = crate::session::list(&dirs.project).unwrap_or_default();
-    let now = SystemTime::now();
-    let plain = |session: crate::session::SessionInfo| Earlier {
-        title: if session.preview.is_empty() {
-            "New session".into()
-        } else {
-            line(&session.preview)
-        },
-        age: age(now.duration_since(session.modified).unwrap_or_default()),
-        current: session.id == agent.session_id(),
-        id: session.id,
-    };
-    sessions
-        .into_iter()
-        .take(EARLIER_SESSIONS)
-        .map(plain)
-        .collect()
-}
-
-fn age(elapsed: Duration) -> String {
-    const MINUTE: u64 = 60;
-    const HOUR: u64 = 60 * MINUTE;
-    const DAY: u64 = 24 * HOUR;
-    match elapsed.as_secs() {
-        seconds if seconds < MINUTE => "now".into(),
-        seconds if seconds < HOUR => format!("{}m ago", seconds / MINUTE),
-        seconds if seconds < DAY => format!("{}h ago", seconds / HOUR),
-        seconds => format!("{}d ago", seconds / DAY),
     }
 }

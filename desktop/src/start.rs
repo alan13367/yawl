@@ -1,14 +1,16 @@
 //! What the main pane shows before there is a session.
 
-use rune::{El, ScrollSpec, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, Markdown, Spinner};
-use yawl::desktop::{Setup, Trust, Untrusted};
+use rune::{El, ScrollSpec, Tx, col, icon, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, Markdown, Spinner, glyphs};
+use yawl::desktop::{Project, Setup, Trust, Untrusted};
 
 use crate::{App, buttons, card, menu};
 
 const WIDTH: f32 = 600.0;
+/// How many projects to offer while none is open.
+const RECENT: usize = 6;
 
-pub(crate) fn welcome(problem: Option<&str>, k: &Kit) -> El {
+pub(crate) fn welcome(s: &App, problem: Option<&str>, k: &Kit) -> El {
     let (title, detail) = match problem {
         Some(problem) => ("This project could not be opened", problem),
         None => ("Open a project", "Yawl works in one folder at a time."),
@@ -29,7 +31,45 @@ pub(crate) fn welcome(problem: Option<&str>, k: &Kit) -> El {
                 .key("set-up"),
         );
     }
-    page("welcome", title, [paragraph(detail, k), actions], k)
+    let mut content = vec![paragraph(detail, k)];
+    if !s.projects.list.is_empty() {
+        let recent = s.projects.list.iter().take(RECENT).enumerate();
+        let recent = recent.map(|(index, project)| recent_row(project, index, k));
+        let list = col().w_full().padding(5.0).children(recent);
+        content.push(card(k).child(list));
+    }
+    content.push(actions);
+    page("welcome", title, content, k)
+}
+
+fn recent_row(project: &Project, index: usize, k: &Kit) -> El {
+    let path = project.path.clone();
+    row()
+        .key(format!("recent-{index}"))
+        .w_full()
+        .min_w(0.0)
+        .h(36.0)
+        .items_center()
+        .gap(10.0)
+        .px(10.0)
+        .radius(k.radius.lg)
+        .hover_fill(k.c.hover)
+        .focusable(true)
+        .on_press(move |s: &mut App, _: &mut Tx| s.open_project(path.clone()))
+        .child(icon(&glyphs::FOLDER, 15.0).color(k.c.icon_muted))
+        .child(
+            text(project.name.clone())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        )
+        .child(
+            text(project.folder.clone())
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .truncate()
+                .min_w(0.0)
+                .shrink(),
+        )
 }
 
 pub(crate) fn trust(project: &Untrusted, k: &Kit) -> El {

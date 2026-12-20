@@ -2,21 +2,25 @@
 //! Settings, models, sessions, queued messages, and provider setup all use
 //! these.
 
-use rune::{Color, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, row, spacer, text};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, TextArea,
-    TextInput, glyphs,
+use rune::{
+    Color, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, spacer, text,
 };
-use yawl::desktop::{Field, Menu, MenuAction, MenuRow};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Placement,
+    Popover, TextArea, TextInput, glyphs,
+};
+use yawl::desktop::{Field, Menu, MenuAction, MenuRow, Pick, Session};
 
-use crate::{App, Stage, buttons, card};
+use crate::{App, Page, Stage, buttons, card, composer, settings};
 
 const LIST: &str = "menu-list";
 const ROW: f32 = 44.0;
+/// The tallest list that opens from a button.
+const LIST_HEIGHT: f32 = 340.0;
 
 /// The open dialog, if there is one.
 pub(crate) fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
-    if let Some(earlier) = &s.deleting {
+    if let Some(deletion) = &s.deleting {
         let actions = [
             button("Keep", ButtonVariant::Ghost, |s| s.deleting = None, k),
             button("Delete", ButtonVariant::Danger, App::delete_confirmed, k),
@@ -25,7 +29,10 @@ pub(crate) fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .open(true)
             .fit()
             .body_padded(true)
-            .child(message(&earlier.title, k))
+            .child(match &deletion.problem {
+                Some(problem) => message(problem, k).color(k.c.danger.fg),
+                None => message(&deletion.session.title, k),
+            })
             .footer(buttons(actions))
             .on_close(|s: &mut App| s.deleting = None)
             .build(k, layer);
@@ -35,6 +42,9 @@ pub(crate) fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
         return;
     };
     if let Some(menu) = session.menu().filter(|menu| !menu.about_conversation) {
+        if let Some(button) = button_of(s, session, &menu) {
+            return dropdown(s, &menu, button, k, layer);
+        }
         Dialog::new("menu", menu.title.clone())
             .open(true)
             .width(620.0)
@@ -92,6 +102,130 @@ pub(crate) fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
             })
             .build(k, layer);
     }
+}
+
+/// The key of the button on screen that `menu` belongs to.
+fn button_of(s: &App, session: &Session, menu: &Menu) -> Option<String> {
+    let picks = menu.picks?;
+    if s.page == Page::Settings {
+        return s.settings.listed.map(settings::list_key);
+    }
+    let composing = session.question().is_none()
+        && session.remote().is_none_or(|remote| !remote.controlled)
+        && (s.page == Page::Chat || session.git().is_none());
+    composing.then(|| match picks {
+        Pick::Reasoning if session.reasoning_effort().is_some() => composer::REASONING.into(),
+        _ => composer::MODEL.into(),
+    })
+}
+
+/// A short list that opens from its button.
+fn dropdown(s: &App, menu: &Menu, button: String, k: &Kit, layer: &mut Vec<El>) {
+    let body = if let Some(field) = &menu.field {
+        let footer = el().w_full().px(16.0).pb(12.0).child(footer(menu, k));
+        col().w_full().child(value(s, field, k)).child(footer)
+    } else {
+        let rows = menu.rows.iter().enumerate();
+        let rows = rows.map(|(index, row)| pick(row, index, menu.selected == index, k));
+        col()
+            .w_full()
+            .min_h(0.0)
+            .shrink()
+            .padding(5.0)
+            .child(
+                text(menu.title.clone())
+                    .font(k.ty.small)
+                    .color(k.c.text_faint)
+                    .truncate()
+                    .px(9.0)
+                    .py(5.0),
+            )
+            .child(
+                col()
+                    .key(LIST)
+                    .w_full()
+                    .min_h(0.0)
+                    .shrink()
+                    .max_h(LIST_HEIGHT)
+                    .scroll(ScrollSpec::default())
+                    .child(col().w_full().children(rows.collect::<Vec<_>>())),
+            )
+    };
+    let below = s.page == Page::Settings;
+    Popover::new("dropdown")
+        .anchor_key(button)
+        .label(menu.title.clone())
+        .open(true)
+        .placement(if below {
+            Placement::BottomEnd
+        } else {
+            Placement::TopEnd
+        })
+        .gutter(6.0)
+        .width(340.0)
+        .padding(0.0)
+        // `App::follow_menu` gives it back.
+        .focus_return(false)
+        .on_close(App::close_menu)
+        .child(body)
+        .build_overlay(k, layer);
+}
+
+/// One line of a dropdown, with a mark at what is in use.
+fn pick(shown: &MenuRow, index: usize, selected: bool, k: &Kit) -> El {
+    let detail = |content: &str| {
+        text(content.to_string())
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+    };
+    // A model's ID repeats its name, so only its provider is worth the room.
+    let detail = match shown.description.split_once(':') {
+        Some((provider, _)) if shown.can_remove => detail(provider),
+        _ => detail(&shown.description).truncate().min_w(0.0).shrink(),
+    };
+    let mark = shown
+        .current
+        .then(|| icon(&glyphs::CHECK, 13.0).color(k.c.text_accent));
+    let mut line = row()
+        .key(row_key(index))
+        .w_full()
+        .min_w(0.0)
+        .h(32.0)
+        .items_center()
+        .gap(8.0)
+        .px(8.0)
+        .radius(k.radius.md)
+        .hover_group()
+        .hover_fill(k.c.hover)
+        .on_press(move |s: &mut App, _: &mut Tx| s.act(MenuAction::Choose(index)))
+        .child(el().size(14.0, 14.0).center().children(mark))
+        .child(
+            text(shown.label.clone())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .truncate()
+                .min_w(0.0)
+                .shrink(),
+        )
+        .child(spacer())
+        .child(detail);
+    if selected {
+        line = line.fill(k.c.pressed);
+    }
+    if shown.can_remove {
+        line = line.help(shown.description.clone()).child(
+            IconButton::new(&glyphs::CLOSE)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label("Remove from the list")
+                .help("Remove from the list")
+                .on_press(move |s: &mut App| s.act(MenuAction::Remove(index)))
+                .build(k)
+                .key(format!("remove-{index}"))
+                .group_opacity(0.0, 1.0),
+        );
+    }
+    line
 }
 
 fn create_repository(s: &mut App) {

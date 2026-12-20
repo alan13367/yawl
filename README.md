@@ -169,19 +169,26 @@ While a device has control, the host terminal shows a lock screen and ignores in
 
 ### Desktop app
 
-The desktop app shows the same sessions in a native window instead of a terminal. It shares the configuration, sessions, tools, and slash commands with the `yawl` command, and draws with [Rune](https://github.com/anomalyco/rune) on the GPU. Build it from this repository:
+The desktop app shows the same sessions in a native window instead of a terminal. It shares the configuration, sessions, tools, and slash commands with the `yawl` command, and draws with [Rune](https://github.com/anomalyco/rune) on the GPU.
+
+On macOS, build an app you can open from Finder, Spotlight, or the Dock:
 
 ```sh
-cd desktop
-cargo run --release -- ~/path/to/project
+desktop/package-macos.sh            # target/Yawl.app and target/Yawl.dmg, inside desktop/
+desktop/package-macos.sh --install  # also puts Yawl in /Applications
 ```
 
-Without a path it opens the current folder, or asks for one when started from the desktop. The sidebar lists the project's sessions, and `/ps` and `/subagents` open beside the conversation.
+The app is signed only for the Mac that built it, so macOS warns when it is opened on another one. Set `CODESIGN_IDENTITY` to a Developer ID certificate, and notarize the disk image, to give it to others.
 
+On any system, `cargo install --path desktop --locked` installs it as the command `yawl-desktop [PROJECT]`.
+
+Without a path it opens the current folder. Started from the desktop, it opens the project you had open last, which it keeps in `~/.yawl/desktop.json`, or else the one with your latest session. `/ps` and `/subagents` open beside the conversation.
+
+- The sidebar lists every project with its latest sessions, held in a window or a terminal. A click on a project's name closes or opens its list, and the button beside it starts a session there. A session that is at work goes on while you open another one, in any project; a mark shows when it is running, done, or waiting for an answer.
 - **Chat** folds what a turn did (thoughts, tool calls, remarks on the way) into one line above the answer, such as "Worked for 42s · edited 2 files · ran 4 commands". It is open while the turn runs, and a click opens it again. A list of the changed files follows the answer.
 - **Changes** (`/git`) lists staged, changed, and new files with their line counts, next to the commit box and the history. Diffs show unified or split, with long lines wrapped on request.
 - **Settings** (`/settings`) shows each section as a page. Fields are saved with `Return`. White, the default accent color, shows as blue in the window.
-- The composer shows the model, the reasoning effort, and how full the context is, and adds files or starts a plan with a click.
+- The composer shows the model, the reasoning effort, and how full the context is, and adds files or starts a plan with a click. The model and the effort each open a short list from their button.
 
 | Keys | Action |
 | --- | --- |

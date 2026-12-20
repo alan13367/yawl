@@ -10,6 +10,11 @@ const fn icon(name: &'static str, body: &'static str) -> Icon {
     }
 }
 
+/// The sails of `icon/yawl.svg`, without its background.
+pub(crate) static LOGO: Icon = icon(
+    "yawl-logo",
+    r##"<path d="M9.53 0.66C5.32 3.66 1.90 8.45 0.95 14.39C4.00 15.23 7.05 15.18 9.95 14.39C9.47 9.97 9.31 5.29 9.53 0.66Z" fill="currentColor" stroke="currentColor" stroke-width="0.5" stroke-linejoin="round"/><path d="M10.95 5.71C13.63 7.61 15.15 10.50 15.05 13.97C12.63 15.18 9.53 15.34 6.84 14.39C9.10 12.44 10.58 9.39 10.95 5.71Z" fill="#3d7dff" fill-opacity="0.88"/>"##,
+);
 pub(crate) static BRANCH: Icon = icon(
     "yawl-branch",
     r#"<circle cx="5" cy="3.5" r="1.5" stroke="currentColor"/><circle cx="5" cy="12.5" r="1.5" stroke="currentColor"/><circle cx="11" cy="5.5" r="1.5" stroke="currentColor"/><path d="M5 5V11M11 7C11 9.5 5 8.5 5 11" stroke="currentColor"/>"#,

@@ -35,7 +35,7 @@ impl Setup {
     }
 
     pub fn menu(&self) -> Menu {
-        self.run.page.picker.menu("")
+        self.run.page.picker.menu("", |_| false)
     }
 
     /// Returns whether the page changed. Call it regularly while

@@ -8,11 +8,11 @@ use std::time::Duration;
 use rune::{FileDialogOptions, Image, ImageCache, Key, KeyEvent, Pixels, TextEdit, Tx, Waker};
 use rune_kit::shell::PaneState;
 use yawl::desktop::{
-    self, Earlier, GitAction, Menu, MenuAction, Opened, Panel, QrCode, Session, Setup, Trust,
-    Untrusted,
+    self, GitAction, Menu, MenuAction, Opened, Panel, QrCode, Session, Setup, Trust, Untrusted,
 };
 
 use crate::git::Review;
+use crate::projects::{Deletion, Projects};
 use crate::settings::Fields;
 use crate::timeline::Timeline;
 use crate::{menu, transcript};
@@ -50,7 +50,7 @@ pub(crate) struct App {
     pub(crate) open_process: Option<String>,
     pub(crate) open_subagent: Option<String>,
     /// A session to delete once the user confirms.
-    pub(crate) deleting: Option<Earlier>,
+    pub(crate) deleting: Option<Deletion>,
     pub(crate) draft: TextEdit,
     /// The search text or the value typed in the open menu.
     pub(crate) menu_text: TextEdit,
@@ -74,10 +74,11 @@ pub(crate) struct App {
     shown: (String, usize),
     /// The title of the open menu, to tell when another one opens.
     menu: Option<(String, bool, usize)>,
-    git_was_open: bool,
+    pub(crate) git_was_open: bool,
     /// The message the last Git action was given.
     sent_git_message: String,
-    waker: Option<Waker>,
+    pub(crate) waker: Option<Waker>,
+    pub(crate) projects: Projects,
 }
 
 impl App {
@@ -111,29 +112,29 @@ impl App {
             git_was_open: false,
             sent_git_message: String::new(),
             waker: None,
+            projects: Projects::default(),
         }
     }
 
     pub(crate) fn start(&mut self, waker: Waker) {
         self.images = Some(ImageCache::new(waker.clone()));
+        self.projects.load(&waker);
         self.waker = Some(waker);
         self.open(None);
     }
 
     /// Opens the project with a new session, ending the current one.
     pub(crate) fn open(&mut self, trust: Option<Trust>) {
-        // Ends the old session before the new one starts.
-        self.stage = Stage::Empty;
-        self.panel = None;
-        self.search = None;
-        self.page = Page::Chat;
-        self.git = Review::default();
-        self.plan = false;
+        let draft = self.leave_session();
         let (Some(project), Some(waker)) = (&self.project, &self.waker) else {
             return;
         };
         self.stage = match desktop::open(project, trust, waker.clone()) {
-            Ok(Opened::Session(session)) => Stage::Session(session),
+            Ok(Opened::Session(session)) => {
+                // Without the detours of the path the user gave.
+                self.project = Some(session.folder().to_path_buf());
+                return self.enter(session, draft);
+            }
             Ok(Opened::Untrusted(project)) => Stage::Untrusted(project),
             Ok(Opened::Setup(setup)) => Stage::Setup(setup),
             Err(error) => Stage::Problem(error.to_string()),
@@ -159,16 +160,17 @@ impl App {
             ..FileDialogOptions::default()
         };
         tx.open_folder(options, |s: &mut App, answer, _| match answer {
-            Ok(Some(folder)) => {
-                s.project = Some(folder);
-                s.open(None);
-            }
+            Ok(Some(folder)) => s.open_project(folder),
             Ok(None) => {}
-            Err(error) => s.stage = Stage::Problem(error.to_string()),
+            Err(error) => {
+                s.leave_session();
+                s.stage = Stage::Problem(error.to_string());
+            }
         });
     }
 
     pub(crate) fn poll(&mut self, _: f64, tx: &mut Tx) -> bool {
+        let (listed, mut next) = self.poll_projects();
         let changed = match &mut self.stage {
             Stage::Session(session) => {
                 let changed = session.poll();
@@ -178,9 +180,7 @@ impl App {
                 if session.take_bell() {
                     ring();
                 }
-                if let Some(delay) = session.next_poll() {
-                    tx.wake_after(delay);
-                }
+                next = [next, session.next_poll()].into_iter().flatten().min();
                 if session.is_closed() {
                     tx.request_quit();
                 }
@@ -189,7 +189,7 @@ impl App {
             Stage::Setup(setup) => {
                 let changed = setup.poll();
                 if setup.page().busy {
-                    tx.wake_after(SETUP_POLL);
+                    next = Some(next.map_or(SETUP_POLL, |next| next.min(SETUP_POLL)));
                 }
                 if setup.is_finished() {
                     self.open(None);
@@ -197,17 +197,21 @@ impl App {
                 }
                 changed
             }
-            _ => return false,
+            _ => false,
         };
+        if let Some(delay) = next {
+            tx.wake_after(delay);
+        }
         self.pull();
-        if self.follow_menu() {
+        if self.follow_menu(tx) {
             menu::reveal(self, tx);
         }
-        changed
+        changed || listed
     }
 
     /// Brings the text fields and panels in line with the session.
-    fn pull(&mut self) {
+    pub(crate) fn pull(&mut self) {
+        self.follow_projects();
         let Stage::Session(session) = &mut self.stage else {
             return;
         };
@@ -285,14 +289,19 @@ impl App {
 
     /// Gives a newly opened menu its text. Returns whether the selection or
     /// the menu changed.
-    fn follow_menu(&mut self) -> bool {
+    fn follow_menu(&mut self, tx: &mut Tx) -> bool {
         let menu = self.menu();
         let Some(menu) = menu else {
-            if self.menu.take().is_some() {
+            if self.menu.take().is_some() && self.page != Page::Settings {
                 self.draft.focused = true;
+            }
+            if let Some(index) = self.settings.listed.take() {
+                tx.focus(crate::settings::list_key(index), false);
             }
             return false;
         };
+        // So the menu gets the keys.
+        self.draft.focused = false;
         let typed = match &menu.field {
             Some(field) => &field.value,
             None => menu.filter.as_ref().unwrap_or(&self.menu_text.text),
@@ -320,7 +329,7 @@ impl App {
         if key.is_command('o') {
             self.choose_project(tx);
         } else if key.is_command('n') {
-            self.command("/new");
+            self.new_session();
         } else if key.is_command('f') {
             self.open_search();
         } else if key.is_command('g') {
@@ -349,6 +358,7 @@ impl App {
     }
 
     pub(crate) fn command(&mut self, command: &str) {
+        self.settings.listed = None;
         if let Some(session) = self.session() {
             session.command(command);
         }
@@ -422,16 +432,6 @@ impl App {
         tx.scroll_to_bottom(transcript::SCROLL);
     }
 
-    pub(crate) fn resume(&mut self, id: &str) {
-        self.command(&format!("/resume {id}"));
-    }
-
-    pub(crate) fn delete_confirmed(&mut self) {
-        if let (Some(earlier), Some(session)) = (self.deleting.take(), self.session()) {
-            session.delete(&earlier.id);
-        }
-    }
-
     /// An image a tool returned, decoded in the background.
     pub(crate) fn picture(&self, index: usize, number: usize) -> Option<Image> {
         let mut pictures = self.pictures.borrow_mut();
@@ -502,6 +502,16 @@ impl App {
             Stage::Session(session) => session.menu(),
             Stage::Setup(setup) => Some(setup.menu()),
             _ => None,
+        }
+    }
+
+    /// Closes the open menu, whatever step it is at.
+    pub(crate) fn close_menu(&mut self) {
+        while let Some(before) = self.menu() {
+            self.act(MenuAction::Cancel);
+            if self.menu().as_ref() == Some(&before) {
+                break;
+            }
         }
     }
 
@@ -628,7 +638,7 @@ pub(crate) fn focused(text: String) -> TextEdit {
 }
 
 /// Plays the system's alert sound.
-fn ring() {
+pub(crate) fn ring() {
     #[cfg(target_os = "macos")]
     {
         #[link(name = "AppKit", kind = "framework")]

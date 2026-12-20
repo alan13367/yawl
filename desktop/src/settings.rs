@@ -33,6 +33,8 @@ static GLYPHS: [&Icon; 8] = [
 #[derive(Default)]
 pub(crate) struct Fields {
     section: usize,
+    /// The setting whose list is open.
+    pub(crate) listed: Option<usize>,
     /// By setting: what the session has, and what is typed.
     values: HashMap<usize, (String, TextEdit)>,
 }
@@ -41,7 +43,7 @@ impl Fields {
     pub(crate) fn open(&mut self, section: usize) {
         *self = Self {
             section,
-            values: HashMap::new(),
+            ..Self::default()
         };
     }
 
@@ -67,6 +69,11 @@ impl Fields {
         let field = self.values.get(&index);
         field.is_some_and(|(before, edit)| edit.text.trim() != before)
     }
+}
+
+/// The key of the control that shows a setting chosen from a list.
+pub(crate) fn list_key(index: usize) -> String {
+    format!("menu-{index}")
 }
 
 fn change(s: &mut App, index: usize, change: SettingChange) {
@@ -231,7 +238,7 @@ fn control(s: &App, index: usize, setting: &Setting, k: &Kit) -> El {
             ),
         Control::Value { secret, .. } => value(s, index, *secret, setting, k),
         Control::Menu(current) => row()
-            .key(format!("menu-{index}"))
+            .key(list_key(index))
             .max_w(FIELD_WIDTH + 60.0)
             .min_w(0.0)
             .h(30.0)
@@ -241,7 +248,12 @@ fn control(s: &App, index: usize, setting: &Setting, k: &Kit) -> El {
             .radius(k.radius.md)
             .fill(k.c.layer_02)
             .hover_fill(k.c.layer_03)
-            .on_press(move |s: &mut App, _: &mut Tx| change(s, index, SettingChange::Press))
+            .focusable(true)
+            .preserve_focus_on_press(true)
+            .on_press(move |s: &mut App, _: &mut Tx| {
+                change(s, index, SettingChange::Press);
+                s.settings.listed = Some(index);
+            })
             .child(
                 text(current.clone())
                     .font(k.ty.ui)

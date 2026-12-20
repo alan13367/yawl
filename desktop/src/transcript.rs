@@ -20,6 +20,8 @@ pub(crate) const SCROLL: &str = "transcript";
 /// Output shown in an opened item. The rest is in the saved session.
 const OUTPUT_LINES: usize = 400;
 const OUTPUT_HEIGHT: f32 = 320.0;
+/// How much of an item comes into view when it opens.
+const OPENED_HEIGHT: f32 = OUTPUT_HEIGHT + 60.0;
 const PICTURE: f32 = 420.0;
 const ICON: f32 = 15.0;
 /// Files named under an answer before the rest are only counted.
@@ -89,6 +91,7 @@ fn empty(session: &Session, k: &Kit) -> El {
                 .max_w(COLUMN)
                 .items_center()
                 .gap(8.0)
+                .child(icon(&icons::LOGO, 52.0).color(k.c.text_base))
                 .child(
                     text("What should we build?")
                         .font(TextStyle::new(26.0, 600.0).lh(34.0))
@@ -149,6 +152,20 @@ fn shown(s: &App, index: usize, k: &Kit) -> El {
         Some(Row::Live) => (8.0, live(session, k), None),
         None => return el(),
     };
+    let streams = item.is_some_and(|item| {
+        matches!(
+            session.entry(item),
+            Some(
+                Entry::Assistant {
+                    streaming: true,
+                    ..
+                } | Entry::Reasoning {
+                    streaming: true,
+                    ..
+                }
+            )
+        )
+    });
     let last = index + 1 == s.timeline.rows.len();
     let found = session
         .search_hit()
@@ -157,13 +174,15 @@ fn shown(s: &App, index: usize, k: &Kit) -> El {
     if found {
         column = column.radius(k.radius.md).border(1.0, k.c.text_accent);
     }
-    row()
+    let row = row()
         .w_full()
         .justify_center()
         .px(24.0)
         .py(spacing)
         .pb(if last { 28.0 } else { spacing })
-        .child(column)
+        .child(column);
+    // Only text that still streams needs its growth paced.
+    if streams { row } else { row.arrives_whole() }
 }
 
 /// The line that stands for everything a turn did.
@@ -174,15 +193,16 @@ fn work_head(work: &Work, k: &Kit) -> El {
         (false, _) => "Worked".to_string(),
     };
     let key = work.key.clone();
+    let line = format!("head-{}", work.key);
     let mut head = row()
-        .key(format!("head-{}", work.key))
+        .key(line.clone())
         .w_full()
         .min_w(0.0)
         .items_center()
         .gap(8.0)
         .h(30.0)
         .hover_group()
-        .on_press(move |s: &mut App, _: &mut Tx| s.toggle(&key))
+        .on_press(move |s: &mut App, tx: &mut Tx| unfold(s, &key, line.clone(), tx))
         .child(icon(chevron(work.open), 12.0).color(k.c.icon_muted))
         .child(text(title).font(k.ty.ui_medium).color(k.c.text_base))
         .child(
@@ -203,6 +223,15 @@ fn work_head(work: &Work, k: &Kit) -> El {
     }
     let line = |k: &Kit| el().h(1.0).grow(1.0).min_w(12.0).fill(k.c.border_muted);
     head.child(line(k))
+}
+
+/// Opens or closes an item at once, with the pressed line where it was. Rows
+/// grow at the pace of streamed text otherwise, which makes long output slow
+/// to open.
+fn unfold(s: &mut App, key: &str, line: String, tx: &mut Tx) {
+    tx.instant();
+    tx.keep_on_screen(line);
+    s.toggle(key);
 }
 
 fn chevron(open: bool) -> &'static Icon {
@@ -617,8 +646,11 @@ fn fold(
         };
         icon(line.glyph, ICON).color(color)
     };
+    let head_key = format!("line-{place}");
+    let start_key = format!("start-{place}");
+    let reveals = start_key.clone();
     let mut head = row()
-        .key(format!("line-{place}"))
+        .key(head_key.clone())
         .w_full()
         .min_w(0.0)
         .items_center()
@@ -628,7 +660,16 @@ fn fold(
         .radius(k.radius.md)
         .hover_group()
         .hover_fill(k.c.hover)
-        .on_press(move |s: &mut App, _: &mut Tx| s.toggle(&key))
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if open {
+                return unfold(s, &key, head_key.clone(), tx);
+            }
+            // Scrolls only when too little of it would show.
+            tx.instant();
+            tx.release_stick_bottom(SCROLL);
+            tx.scroll_into_view_in(SCROLL, reveals.clone());
+            s.toggle(&key);
+        })
         .child(el().size(16.0, 16.0).center().child(lead))
         .child(text(line.verb).font(k.ty.ui).color(k.c.text_muted))
         .child(
@@ -648,7 +689,12 @@ fn fold(
         .child(icon(chevron(open), 12.0).color(k.c.icon_faint));
     let mut fold = col().w_full().child(head);
     if open {
-        fold = fold.child(
+        // As much as should show when it opens: a long text starts at its top.
+        let start = el()
+            .key(start_key)
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .max_h(OPENED_HEIGHT);
+        fold = fold.child(start).child(
             el().key(format!("body-{place}"))
                 .w_full()
                 .pt(2.0)

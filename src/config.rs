@@ -208,7 +208,7 @@ impl Config {
 
     /// Directory containing sessions scoped to the project that owns `cwd`.
     pub fn project_sessions_dir(&self, cwd: &Path) -> PathBuf {
-        self.sessions_dir().join("projects").join(project_key(cwd))
+        project_sessions(&self.home_dir, cwd)
     }
 
     /// Session storage layout for the project that owns `cwd`.
@@ -227,6 +227,11 @@ impl Config {
         }
         SessionDirs { project, search }
     }
+}
+
+/// Where the sessions held in `cwd` are, below Yawl's own home directory.
+pub(crate) fn project_sessions(home_dir: &Path, cwd: &Path) -> PathBuf {
+    home_dir.join("sessions/projects").join(project_key(cwd))
 }
 
 /// Session storage directories for one invocation.

@@ -776,6 +776,38 @@ pub fn list(dir: &Path) -> Result<Vec<SessionInfo>, Error> {
     Ok(infos)
 }
 
+/// The folders sessions were held in, most recently used first. `projects`
+/// holds one directory of logs per folder. Folders that are gone are left out.
+pub(crate) fn recent_folders(projects: &Path) -> Vec<PathBuf> {
+    let logs = |project: &Path| {
+        let entries = fs::read_dir(project).into_iter().flatten().flatten();
+        entries.filter_map(|entry| {
+            let path = entry.path();
+            let modified = entry.metadata().and_then(|it| it.modified()).ok()?;
+            (path.extension()? == "jsonl").then_some((modified, path))
+        })
+    };
+    let projects = fs::read_dir(projects).into_iter().flatten().flatten();
+    let mut latest: Vec<_> = projects
+        .filter_map(|project| logs(&project.path()).max())
+        .collect();
+    latest.sort_by(|a, b| b.cmp(a));
+    let folders = latest.iter().filter_map(|(_, log)| folder_of(log));
+    folders.filter(|folder| folder.is_dir()).collect()
+}
+
+/// The folder a session log belongs to, from its first line.
+fn folder_of(log: &Path) -> Option<PathBuf> {
+    let mut line = String::new();
+    BufReader::new(File::open(log).ok()?)
+        .read_line(&mut line)
+        .ok()?;
+    match serde_json::from_str(&line).ok()? {
+        SessionEvent::Meta { cwd, .. } => Some(cwd.into()),
+        _ => None,
+    }
+}
+
 /// Header metadata and preview extracted from a session log in one pass.
 #[derive(Clone)]
 struct SessionHeader {
@@ -892,6 +924,29 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].content, "saved");
         let _ = fs::remove_dir_all(dir);
+        Ok(())
+    }
+
+    #[test]
+    fn recent_folders_are_the_ones_that_still_exist_newest_first() -> Result<(), Error> {
+        let root = temp_root("recent-folders");
+        let projects = root.join("projects");
+        let start = SystemTime::now();
+        for (age, name) in [(3, "older"), (1, "newer"), (2, "gone")] {
+            let folder = root.join(name);
+            fs::create_dir_all(&folder)?;
+            let session = Session::create(&projects.join(name), &folder, "test")?;
+            let log = projects.join(name).join(format!("{}.jsonl", session.id));
+            File::options()
+                .write(true)
+                .open(log)?
+                .set_modified(start - std::time::Duration::from_secs(age))?;
+        }
+        fs::remove_dir_all(root.join("gone"))?;
+        let expected = [root.join("newer"), root.join("older")];
+        assert_eq!(recent_folders(&projects), expected);
+        assert!(recent_folders(&root.join("missing")).is_empty());
+        let _ = fs::remove_dir_all(root);
         Ok(())
     }
 

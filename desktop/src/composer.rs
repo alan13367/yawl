@@ -6,11 +6,14 @@ use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ProgressCircle,
     TextArea, glyphs,
 };
-use yawl::desktop::{Completion, DraftKey, Session, Waiting};
+use yawl::desktop::{Completion, DraftKey, Pick, Session, Waiting};
 
 use crate::{App, card, icons};
 
 const COMPLETIONS_SHOWN: usize = 8;
+/// The buttons that show the model and the effort, named by what they run.
+pub(crate) const MODEL: &str = "/model";
+pub(crate) const REASONING: &str = "/reasoning";
 
 pub(crate) fn view(s: &App, session: &Session, k: &Kit) -> El {
     let mut column = col().w_full().gap(8.0);
@@ -75,14 +78,22 @@ fn controls(s: &App, session: &Session, k: &Kit) -> El {
     };
     let model = session.model();
     let name = model.split_once(':').map_or(model, |(_, name)| name);
+    let open = session.menu().and_then(|menu| menu.picks);
     line = line.child(spacer()).child(context(session, k)).child(chip(
         name,
         "Choose a model (⇧⌘M)",
-        "/model",
+        MODEL,
+        open == Some(Pick::Model),
         k,
     ));
     if let Some(effort) = session.reasoning_effort() {
-        line = line.child(chip(effort, "How hard the model thinks", "/reasoning", k));
+        line = line.child(chip(
+            effort,
+            "How hard the model thinks",
+            REASONING,
+            open == Some(Pick::Reasoning),
+            k,
+        ));
     }
     line.child(send_button(s, session, k))
 }
@@ -108,8 +119,9 @@ fn plan_switch(on: bool, k: &Kit) -> El {
     button
 }
 
-fn chip(label: &str, help: &str, command: &'static str, k: &Kit) -> El {
-    row()
+fn chip(label: &str, help: &str, command: &'static str, open: bool, k: &Kit) -> El {
+    let ink = if open { k.c.text_base } else { k.c.text_muted };
+    let button = row()
         .key(command)
         .h(28.0)
         .min_w(0.0)
@@ -121,16 +133,22 @@ fn chip(label: &str, help: &str, command: &'static str, k: &Kit) -> El {
         .radius(k.radius.lg)
         .hover_fill(k.c.hover)
         .help(help)
+        .preserve_focus_on_press(true)
         .on_press(move |s: &mut App, _: &mut Tx| s.command(command))
         .child(
             text(label.to_string())
                 .font(k.ty.ui_medium)
-                .color(k.c.text_muted)
+                .color(ink)
                 .truncate()
                 .min_w(0.0)
                 .shrink(),
         )
-        .child(icon(&glyphs::CHEVRON_DOWN, 11.0).color(k.c.icon_faint))
+        .child(icon(&glyphs::CHEVRON_DOWN, 11.0).color(k.c.icon_faint));
+    if open {
+        button.fill(k.c.pressed)
+    } else {
+        button
+    }
 }
 
 /// How full the context is, with the configured status line as its tooltip.

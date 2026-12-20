@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn every_row_of_a_section_has_a_fitting_control() {
-        let config = Config::default();
+        let config = Config::test_default();
         let theme = PickerItem {
             label: "Theme".into(),
             description: format!("{} · Enter to change", theme_description(config.theme)),

@@ -4,11 +4,11 @@
 
 mod types;
 
+use std::collections::HashSet;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-#[cfg(unix)]
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::config::Config;
 use crate::project_trust;
@@ -19,6 +19,9 @@ pub use types::*;
 
 #[cfg(unix)]
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// What the app remembers from one start to the next.
+const MEMORY: &str = "desktop.json";
 
 /// What opening a project leads to.
 pub enum Opened {
@@ -40,6 +43,9 @@ pub fn open(
     trust: Option<Trust>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<Opened, Box<dyn std::error::Error>> {
+    if !project.is_dir() {
+        return Err(format!("{} is not a folder", shown(&project.to_string_lossy())).into());
+    }
     let config = match trusted_config(project, trust)? {
         Ok(config) => config,
         Err(untrusted) => return Ok(Opened::Untrusted(untrusted)),
@@ -47,7 +53,130 @@ pub fn open(
     if config.model.is_none() {
         return Ok(Opened::Setup(Box::new(Setup::new(&config))));
     }
-    Ok(Opened::Session(Box::new(Session::start(config, wake)?)))
+    let home = config.home_dir.clone();
+    let folder = config.work_dir.to_str().map(str::to_string);
+    let session = Session::start(config, wake)?;
+    if let Some(folder) = folder {
+        remember(&home, "project", folder.into());
+    }
+    Ok(Opened::Session(Box::new(session)))
+}
+
+fn yawl_home() -> Option<PathBuf> {
+    Some(std::env::home_dir()?.join(".yawl"))
+}
+
+fn memory(home: &Path) -> serde_json::Map<String, serde_json::Value> {
+    crate::config::read_json_object(&home.join(MEMORY)).unwrap_or_default()
+}
+
+/// Losing what is remembered costs a click, so failures stay quiet.
+fn remember(home: &Path, what: &str, value: serde_json::Value) {
+    let mut memory = memory(home);
+    memory.insert(what.into(), value);
+    let _ = crate::config::write_json_object(&home.join(MEMORY), &memory);
+}
+
+/// The project a window had open last, or else the one with the latest
+/// session. A session in the home folder was rarely about a project.
+pub fn last_project() -> Option<PathBuf> {
+    let home = yawl_home()?;
+    let remembered = memory(&home)
+        .get("project")
+        .and_then(|it| it.as_str().map(PathBuf::from));
+    remembered.filter(|it| it.is_dir()).or_else(|| {
+        let recent = crate::session::recent_folders(&home.join("sessions/projects"));
+        recent
+            .into_iter()
+            .find(|it| Some(it.as_path()) != home.parent())
+    })
+}
+
+/// The projects the user closed in the sidebar.
+pub fn collapsed_projects() -> HashSet<PathBuf> {
+    let memory = yawl_home().map(|home| memory(&home)).unwrap_or_default();
+    let collapsed = memory.get("collapsed").and_then(|it| it.as_array());
+    let paths = collapsed.into_iter().flatten().filter_map(|it| it.as_str());
+    paths.map(PathBuf::from).collect()
+}
+
+pub fn remember_collapsed(projects: &HashSet<PathBuf>) {
+    if let Some(home) = yawl_home() {
+        let paths = projects.iter().filter_map(|it| it.to_str());
+        remember(&home, "collapsed", paths.collect());
+    }
+}
+
+/// Every project that has sessions, held in a window or a terminal, most
+/// recently used first. `open` comes along even without a session. The first
+/// call reads every session log, so it belongs on its own thread.
+pub fn projects(open: Option<&Path>) -> Vec<Project> {
+    yawl_home().map_or_else(Vec::new, |home| projects_in(&home, open))
+}
+
+fn projects_in(home: &Path, open: Option<&Path>) -> Vec<Project> {
+    let mut folders = crate::session::recent_folders(&home.join("sessions/projects"));
+    if let Some(open) = open.filter(|open| !folders.iter().any(|it| it == open)) {
+        folders.insert(0, open.to_path_buf());
+    }
+    let now = SystemTime::now();
+    let mut projects = Vec::new();
+    for path in folders {
+        let logs = crate::config::project_sessions(home, &path);
+        let sessions = crate::session::list(&logs).unwrap_or_default();
+        let last = sessions.first().map(|session| session.modified);
+        if last.is_none() && open != Some(&path) {
+            continue;
+        }
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let folder = match home.parent().and_then(|user| path.strip_prefix(user).ok()) {
+            Some(inside) => Path::new("~").join(inside),
+            None => path.clone(),
+        };
+        let earlier = |session: crate::session::SessionInfo| Earlier {
+            title: if session.preview.is_empty() {
+                "New session".into()
+            } else {
+                shown(&session.preview)
+            },
+            age: age(now.duration_since(session.modified).unwrap_or_default()),
+            id: session.id,
+        };
+        let project = Project {
+            name: shown(&name.to_string_lossy()),
+            folder: shown(&folder.to_string_lossy()),
+            sessions: sessions.into_iter().map(earlier).collect(),
+            path,
+        };
+        // One that was only just opened counts as the latest.
+        projects.push((last.unwrap_or(now), project));
+    }
+    projects.sort_by_key(|(last, _)| std::cmp::Reverse(*last));
+    projects.into_iter().map(|(_, project)| project).collect()
+}
+
+/// Deletes a session that is not open, without asking.
+///
+/// # Errors
+///
+/// Says why its log could not be removed.
+pub fn delete_session(project: &Path, id: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let home = yawl_home().ok_or("cannot find the home directory")?;
+    crate::session::Session::delete(&crate::config::project_sessions(&home, project), id)?;
+    crate::checkpoint::Checkpoints::remove(&home, id);
+    Ok(())
+}
+
+fn age(elapsed: Duration) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    match elapsed.as_secs() {
+        seconds if seconds < MINUTE => "now".into(),
+        seconds if seconds < HOUR => format!("{}m", seconds / MINUTE),
+        seconds if seconds < DAY => format!("{}h", seconds / HOUR),
+        seconds => format!("{}d", seconds / DAY),
+    }
 }
 
 /// Opens provider setup for `project` whether or not a model is configured.
@@ -59,6 +188,10 @@ pub fn set_up(project: &Path) -> Result<Setup, Box<dyn std::error::Error>> {
     let mut config = Config::load_in(project)?;
     project_trust::resolve_quietly(&mut config, false)?;
     Ok(Setup::new(&config))
+}
+
+fn shown(text: &str) -> String {
+    crate::text::sanitize_line(text, crate::text::Tabs::Space)
 }
 
 fn trusted_config(
@@ -79,11 +212,10 @@ fn trusted_config(
     if found.is_empty() {
         return Ok(Ok(config));
     }
-    let line = |text: &str| crate::text::sanitize_line(text, crate::text::Tabs::Space);
     Ok(Err(Untrusted {
-        folder: line(&crate::trust::project_root(&config.work_dir).to_string_lossy()),
+        folder: shown(&crate::trust::project_root(&config.work_dir).to_string_lossy()),
         found: found.into_iter().map(str::to_string).collect(),
-        verify_command: config.project_verify_command().as_deref().map(line),
+        verify_command: config.project_verify_command().as_deref().map(shown),
     }))
 }
 
@@ -190,6 +322,52 @@ mod tests {
 
     fn user(text: &str) -> Entry {
         Entry::User(text.into())
+    }
+
+    #[test]
+    fn projects_come_with_their_sessions_latest_first() {
+        let root = unique_temp_dir("desktop-projects");
+        let home = root.join(".yawl");
+        let [first, second, empty] = ["first", "second", "empty"].map(|name| {
+            let folder = root.join(name);
+            std::fs::create_dir_all(&folder).expect("a project");
+            crate::paths::canonicalize(&folder).expect("a path")
+        });
+        let session = |folder: &Path, text: &str| {
+            let logs = crate::config::project_sessions(&home, folder);
+            let mut log = crate::session::Session::create(&logs, folder, "m").expect("a log");
+            let message = crate::provider::Message::user(text);
+            log.append_message(message).expect("a message");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        session(&first, "one");
+        session(&second, "two");
+        session(&first, "three");
+
+        let found = projects_in(&home, Some(&empty));
+        let found: Vec<_> = found
+            .iter()
+            .map(|project| {
+                let titles = project.sessions.iter().map(|it| it.title.as_str());
+                (project.name.as_str(), titles.collect::<Vec<_>>())
+            })
+            .collect();
+        let expected = [
+            ("empty", vec![]),
+            ("first", vec!["three", "one"]),
+            ("second", vec!["two"]),
+        ];
+        assert_eq!(found, expected);
+        assert_eq!(projects_in(&home, None).len(), 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_project_that_is_not_a_folder_is_refused() {
+        let project = unique_temp_dir("desktop-missing").join("missing");
+        let opened = open(&project, None, Arc::new(|| {}));
+        let problem = opened.err().expect("an error").to_string();
+        assert!(problem.ends_with("missing is not a folder"), "{problem}");
     }
 
     #[test]

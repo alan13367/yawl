@@ -7,6 +7,7 @@ mod git;
 mod icons;
 mod menu;
 mod processes;
+mod projects;
 mod question;
 mod remote;
 mod settings;
@@ -25,7 +26,7 @@ use rune_kit::{
     Button, ButtonVariant, IconButton, IconButtonVariant, Kit, PaletteSeed, SegmentedControl,
     glyphs,
 };
-use yawl::desktop::{GitAction, Panel, Session, Theme};
+use yawl::desktop::{Panel, Session, Theme};
 
 pub(crate) use app::{App, Page, Stage};
 
@@ -44,8 +45,8 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
             (Page::Settings, _) => settings::view(s, session, &k),
             _ => conversation(s, session, &k),
         },
-        Stage::Empty => start::welcome(None, &k),
-        Stage::Problem(problem) => start::welcome(Some(problem), &k),
+        Stage::Empty => start::welcome(s, None, &k),
+        Stage::Problem(problem) => start::welcome(s, Some(problem), &k),
         Stage::Untrusted(project) => start::trust(project, &k),
         Stage::Setup(setup) => start::setup(s, setup, &k),
     };
@@ -109,8 +110,7 @@ fn toolbar(s: &App, k: &Kit) -> Toolbar {
     let Stage::Session(session) = &s.stage else {
         return Toolbar::new().title(name);
     };
-    let current = session.earlier().iter().find(|earlier| earlier.current);
-    let title = current.map_or("New session", |earlier| earlier.title.as_str());
+    let title = s.session_title().unwrap_or("New session");
     let path = row()
         .key("breadcrumb")
         .min_w(0.0)
@@ -198,15 +198,11 @@ fn conversation(s: &App, session: &Session, k: &Kit) -> El {
         page = page.child(search_bar(query, session, k));
     }
     page = page.child(transcript::view(s, session, k));
-    let controlled = match session.remote() {
-        Some(remote) => {
-            page = page.child(centered(remote::view(s, &remote, k)).key("remote"));
-            remote.controlled
+    if let Some(remote) = session.remote() {
+        page = page.child(centered(remote::view(s, &remote, k)).key("remote"));
+        if remote.controlled {
+            return page;
         }
-        None => false,
-    };
-    if controlled {
-        return page;
     }
     if let Some(menu) = session.menu().filter(|menu| menu.about_conversation) {
         return page.child(centered(menu::inline(&menu, k)).key("handoff"));
@@ -338,13 +334,15 @@ fn buttons(all: impl IntoIterator<Item = El>) -> El {
 }
 
 /// The folder to work in: the one named on the command line, or the current
-/// one unless the desktop started the app, which runs it in `/`.
+/// one. The desktop starts apps in `/`, which leads to the last project.
 fn starting_project() -> Option<PathBuf> {
     if let Some(path) = rune::extra_args().first() {
         return Some(path.into());
     }
-    let current = std::env::current_dir().ok()?;
-    (current != Path::new("/")).then_some(current)
+    let current = std::env::current_dir().ok();
+    current
+        .filter(|current| current != Path::new("/"))
+        .or_else(yawl::desktop::last_project)
 }
 
 /// Gives an app the desktop started the `PATH` a terminal would have.
@@ -358,8 +356,21 @@ fn adopt_terminal_path() {
     }
 }
 
+/// Gives a bare executable the icon that `Yawl.app` brings itself.
+fn set_icon() {
+    let bundled = std::env::current_exe().is_ok_and(|path| {
+        path.parent()
+            .is_some_and(|it| it.ends_with("Contents/MacOS"))
+    });
+    if !bundled {
+        // It is only a picture, so the app runs without it.
+        let _ = rune::set_app_icon(include_bytes!("../icon/yawl.png").as_slice());
+    }
+}
+
 fn main() {
     adopt_terminal_path();
+    set_icon();
     rune::prewarm_gpu();
     let project = starting_project();
     let spec = AppSpec {
@@ -377,13 +388,6 @@ fn main() {
             drag_regions: true,
         })
         // Quitting ends the process without dropping its state.
-        .on_quit(|s: &mut App, _| {
-            if let Stage::Session(session) = &mut s.stage
-                && session.git().is_some()
-            {
-                session.act_on_git(GitAction::Stop);
-            }
-            s.stage = Stage::Empty;
-        })
+        .on_quit(|s: &mut App, _| s.quit())
         .run();
 }

@@ -122,6 +122,15 @@ pub struct Menu {
     pub multiple: bool,
     /// Asks about the end of the conversation, so it must not cover it.
     pub about_conversation: bool,
+    /// Set for the lists that belong to a button showing the current choice.
+    pub picks: Option<Pick>,
+}
+
+/// What a list that belongs to a button chooses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Model,
+    Reasoning,
 }
 
 /// Indexes are those of [`Menu::rows`].
@@ -185,6 +194,8 @@ pub enum SettingChange {
 pub struct MenuRow {
     pub label: String,
     pub description: String,
+    /// Whether this is what is in use now.
+    pub current: bool,
     /// The color this row stands for.
     pub swatch: Option<[u8; 3]>,
     pub can_edit: bool,
@@ -252,14 +263,24 @@ pub struct Waiting {
     pub steers: bool,
 }
 
-/// An earlier session in this project.
+/// A folder Yawl has worked in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Project {
+    pub path: std::path::PathBuf,
+    pub name: String,
+    /// The whole path, with `~` for the home folder.
+    pub folder: String,
+    /// Most recently used first.
+    pub sessions: Vec<Earlier>,
+}
+
+/// A saved session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Earlier {
     pub id: String,
     pub title: String,
-    /// How long ago it was last used, such as `3h ago`.
+    /// How long ago it was last used, such as `3h`.
     pub age: String,
-    pub current: bool,
 }
 
 /// A view that opens beside the conversation.
