@@ -452,7 +452,7 @@ impl App {
     /// Asks about deleting a session in its own line, or stops asking.
     pub(crate) fn ask_to_delete(&mut self, id: &str) {
         let asked = self.projects.deleting.take();
-        self.projects.deleting = Some(id.to_string()).filter(|_| asked.as_deref() != Some(id));
+        self.projects.deleting = (asked.as_deref() != Some(id)).then(|| id.to_string());
     }
 
     /// Keeps the session that was asked about. Returns whether one was.

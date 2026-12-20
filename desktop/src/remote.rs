@@ -74,7 +74,7 @@ pub(crate) fn view(s: &App, remote: &Remote, k: &Kit) -> El {
 pub(crate) fn pixels(code: &QrCode) -> Pixels {
     let side = (code.size + 2 * BORDER) * MODULE;
     let mut rgba = vec![255; side * side * 4];
-    for (index, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+    for (index, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let module = |position: usize| {
             let module = (position / MODULE).checked_sub(BORDER)?;
             (module < code.size).then_some(module)

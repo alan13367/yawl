@@ -436,7 +436,7 @@ mod tests {
         poll_until(&mut session, &woken, |session| !session.is_running());
 
         assert_eq!(session.entry_count(), 2);
-        assert_eq!(session.entry(0), Some(user("hello")));
+        assert_eq!(session.entry(0), Some(user("  hello  ")), "kept as typed");
         let reply = Entry::Assistant {
             text: "hi \u{FFFD}[31mthere".into(),
             streaming: false,
@@ -449,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn stopping_a_stalled_turn_hands_back_what_it_never_read() {
+    fn stopping_a_stalled_turn_keeps_what_it_never_read() {
         let (root, listener) = root("desktop-stop");
         let (mut session, woken) = session_at(&root, &listener);
         send(&mut session, "first");
@@ -470,13 +470,29 @@ mod tests {
         assert!(waiting[0].steers && waiting[0].text == "second");
         session.stop();
         poll_until(&mut session, &woken, |session| !session.is_running());
-        assert_eq!(session.waiting(), []);
-        assert_eq!(session.draft().0, "second", "what was not read comes back");
+        let kept = [Waiting {
+            text: "second".into(),
+            steers: false,
+        }];
+        assert_eq!(session.waiting(), kept);
 
         send(&mut session, "/continue");
         let (mut stream, request) = accept(&listener);
         assert!(request.contains("first"), "the same turn goes on");
         assert!(!request.contains("/continue"));
+        write_completion(&mut stream, "done").expect("response");
+        drop(stream);
+        poll_until(&mut session, &woken, |session| !session.is_running());
+        assert_eq!(session.waiting(), kept, "nothing is sent unasked");
+
+        session.command("/unqueue");
+        session.act_on_menu(MenuAction::Choose(0));
+        // The app also polls for every frame, and a click draws one.
+        session.poll();
+        assert!(session.is_running());
+        let (mut stream, request) = accept(&listener);
+        assert!(request.contains("second"));
+        assert_eq!(session.waiting(), []);
         write_completion(&mut stream, "done").expect("response");
         drop(stream);
         poll_until(&mut session, &woken, |session| !session.is_running());
@@ -489,17 +505,22 @@ mod tests {
         let (root, listener) = root("desktop-menu");
         let (mut session, _) = session_at(&root, &listener);
         session.set_draft("half a thought", 4);
-        session.command("/settings");
+        session.command("/connect");
         assert_eq!(session.draft(), ("half a thought".into(), 4));
-        let menu = session.menu().expect("settings");
-        assert_eq!(menu.title, "Settings");
+        let providers = session.menu().expect("providers");
         session.act_on_menu(MenuAction::Select(1));
-        assert_eq!(session.menu().expect("settings").selected, 1);
+        assert_eq!(session.menu().expect("providers").selected, 1);
         session.act_on_menu(MenuAction::Choose(1));
-        assert_ne!(session.menu().expect("one category").title, "Settings");
+        assert_ne!(session.menu().expect("one provider").title, providers.title);
         session.act_on_menu(MenuAction::Cancel);
+        assert_eq!(session.menu().expect("providers").title, providers.title);
         session.act_on_menu(MenuAction::Cancel);
         assert_eq!(session.menu(), None);
+
+        session.command("/settings");
+        assert_eq!(session.menu(), None, "a page shows the settings");
+        assert_eq!(session.take_panel(), Some(Panel::Settings));
+        assert_eq!(session.take_panel(), None);
         assert_eq!(session.draft().0, "half a thought");
         drop(session);
         let _ = std::fs::remove_dir_all(root);

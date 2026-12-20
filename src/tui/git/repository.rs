@@ -677,7 +677,7 @@ mod tests {
     #[test]
     fn line_counts_cover_renamed_files_and_skip_binary_ones() {
         let mut found = Vec::new();
-        let output = "3\t1\tsrc/a b.rs\0-\t-\tlogo.png\02\t0\t\0old.rs\0new.rs\0";
+        let output = "3\t1\tsrc/a b.rs\0-\t-\tlogo.png\x002\t0\t\0old.rs\0new.rs\0";
         super::parse_numstat(output, |path, count| found.push((path.to_string(), count)));
         assert_eq!(
             found,
