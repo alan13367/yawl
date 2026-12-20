@@ -251,6 +251,9 @@ fn preview(s: &mut App, event: &KeyEvent, _: &mut Tx) -> bool {
     if event.mods.shift || event.mods.alt || event.mods.ctrl || event.mods.cmd {
         return false;
     }
+    if event.key == Key::Escape && s.keep_session() {
+        return true;
+    }
     let Some(session) = s.session() else {
         return false;
     };

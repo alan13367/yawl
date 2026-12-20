@@ -716,11 +716,16 @@ impl Session {
     /// it is open.
     pub fn resume(&mut self, id: &str) {
         self.command(&format!("/resume {id}"));
+        self.hide_notice(&format!("Resumed session {id}"));
+    }
+
+    /// Hides the notices that start with `said`, for what the window shows in
+    /// its own way.
+    fn hide_notice(&mut self, said: &str) {
         let transcript = &mut self.controller.state.chat.transcript;
-        let said = format!("Resumed session {id}");
         for index in 0..transcript.entries().len() {
             if let Some(Shown::Notice(text)) = transcript.entry(index)
-                && text.starts_with(&said)
+                && text.starts_with(said)
             {
                 let text = text.clone();
                 transcript.hide_notice(index, &text);
@@ -735,6 +740,7 @@ impl Session {
             let state = &mut self.controller.state;
             delete_session(agent, &self.id, state);
             state.picker = None;
+            self.hide_notice("Deleted session ");
             self.settle();
         }
     }

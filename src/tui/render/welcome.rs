@@ -13,6 +13,9 @@ use super::super::markdown;
 use super::super::tool_view::home_relative;
 use super::{foreground_color, status_style};
 
+/// Ends the fact about earlier sessions.
+const RESUME: &str = " · /resume";
+
 /// Block letters for typical terminal widths. Falls back to the smaller
 /// figlet wordmark, then to the word itself, when the region is tight.
 const WELCOME_LOGO_LARGE: &[&str] = &[
@@ -162,7 +165,7 @@ impl WelcomeDetails {
             });
         if earlier > 0 {
             facts.push(format!(
-                "{} · /resume",
+                "{}{RESUME}",
                 count_label(earlier, "earlier session")
             ));
         }
@@ -172,10 +175,12 @@ impl WelcomeDetails {
         }
     }
 
+    /// Without the earlier sessions, which a window lists.
     pub(in crate::tui) fn to_plain(&self) -> crate::desktop::Welcome {
+        let facts = self.facts.iter().filter(|it| !it.ends_with(RESUME));
         crate::desktop::Welcome {
             location: self.location.clone(),
-            facts: self.facts.clone(),
+            facts: facts.cloned().collect(),
         }
     }
 

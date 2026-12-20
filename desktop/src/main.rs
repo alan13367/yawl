@@ -39,6 +39,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     let k = kit(s, cx.system_dark());
     let mut layer = Vec::new();
     menu::dialogs(s, &k, &mut layer);
+    let sidebar = sidebar::view(s, &k, &mut layer);
     let main = match &s.stage {
         Stage::Session(session) => match (s.page, session.git()) {
             (Page::Changes, Some(git)) => git::view(s, &git, &k, &mut layer),
@@ -51,11 +52,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
         Stage::Setup(setup) => start::setup(s, setup, &k),
     };
     let mut page = SplitView::new(main)
-        .sidebar(
-            &s.sidebar,
-            |s: &mut App| &mut s.sidebar,
-            sidebar::view(s, &k),
-        )
+        .sidebar(&s.sidebar, |s: &mut App| &mut s.sidebar, sidebar)
         .titlebar_inset(cx.titlebar_inset())
         .sidebar_toggle(SidebarToggle::new().in_header())
         .main_min_width(400.0)

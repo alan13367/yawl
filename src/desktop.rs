@@ -22,6 +22,9 @@ const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// What the app remembers from one start to the next.
 const MEMORY: &str = "desktop.json";
+/// The lists of projects in it.
+const COLLAPSED: &str = "collapsed";
+const HIDDEN: &str = "hidden";
 
 /// What opening a project leads to.
 pub enum Opened {
@@ -57,6 +60,7 @@ pub fn open(
     let folder = config.work_dir.to_str().map(str::to_string);
     let session = Session::start(config, wake)?;
     if let Some(folder) = folder {
+        set_hidden(&home, Path::new(&folder), false);
         remember(&home, "project", folder.into());
     }
     Ok(Opened::Session(Box::new(session)))
@@ -77,45 +81,87 @@ fn remember(home: &Path, what: &str, value: serde_json::Value) {
     let _ = crate::config::write_json_object(&home.join(MEMORY), &memory);
 }
 
+fn remembered_projects(home: &Path, what: &str) -> HashSet<PathBuf> {
+    let memory = memory(home);
+    let paths = memory.get(what).and_then(|it| it.as_array());
+    let paths = paths.into_iter().flatten().filter_map(|it| it.as_str());
+    paths.map(PathBuf::from).collect()
+}
+
+fn remember_projects(home: &Path, what: &str, projects: &HashSet<PathBuf>) {
+    let paths = projects.iter().filter_map(|it| it.to_str());
+    remember(home, what, paths.collect());
+}
+
 /// The project a window had open last, or else the one with the latest
 /// session. A session in the home folder was rarely about a project.
 pub fn last_project() -> Option<PathBuf> {
-    let home = yawl_home()?;
-    let remembered = memory(&home)
+    last_project_in(&yawl_home()?)
+}
+
+fn last_project_in(home: &Path) -> Option<PathBuf> {
+    let hidden = remembered_projects(home, HIDDEN);
+    let remembered = memory(home)
         .get("project")
         .and_then(|it| it.as_str().map(PathBuf::from));
-    remembered.filter(|it| it.is_dir()).or_else(|| {
+    let remembered = remembered.filter(|it| it.is_dir() && !hidden.contains(it));
+    remembered.or_else(|| {
         let recent = crate::session::recent_folders(&home.join("sessions/projects"));
         recent
             .into_iter()
-            .find(|it| Some(it.as_path()) != home.parent())
+            .find(|it| Some(it.as_path()) != home.parent() && !hidden.contains(it))
     })
 }
 
 /// The projects the user closed in the sidebar.
 pub fn collapsed_projects() -> HashSet<PathBuf> {
-    let memory = yawl_home().map(|home| memory(&home)).unwrap_or_default();
-    let collapsed = memory.get("collapsed").and_then(|it| it.as_array());
-    let paths = collapsed.into_iter().flatten().filter_map(|it| it.as_str());
-    paths.map(PathBuf::from).collect()
+    yawl_home().map_or_else(HashSet::new, |home| remembered_projects(&home, COLLAPSED))
 }
 
 pub fn remember_collapsed(projects: &HashSet<PathBuf>) {
     if let Some(home) = yawl_home() {
-        let paths = projects.iter().filter_map(|it| it.to_str());
-        remember(&home, "collapsed", paths.collect());
+        remember_projects(&home, COLLAPSED, projects);
+    }
+}
+
+/// Keeps a project out of [`projects`] until it is opened again or
+/// [`show_project`] brings it back. Its sessions stay.
+pub fn hide_project(project: &Path) {
+    if let Some(home) = yawl_home() {
+        set_hidden(&home, project, true);
+    }
+}
+
+pub fn show_project(project: &Path) {
+    if let Some(home) = yawl_home() {
+        set_hidden(&home, project, false);
+    }
+}
+
+fn set_hidden(home: &Path, project: &Path, hide: bool) {
+    let mut hidden = remembered_projects(home, HIDDEN);
+    let changed = if hide {
+        hidden.insert(project.to_path_buf())
+    } else {
+        hidden.remove(project)
+    };
+    if changed {
+        remember_projects(home, HIDDEN, &hidden);
     }
 }
 
 /// Every project that has sessions, held in a window or a terminal, most
-/// recently used first. `open` comes along even without a session. The first
-/// call reads every session log, so it belongs on its own thread.
+/// recently used first, without the hidden ones. `open` comes along even
+/// without a session. The first call reads every session log, so it belongs on
+/// its own thread.
 pub fn projects(open: Option<&Path>) -> Vec<Project> {
     yawl_home().map_or_else(Vec::new, |home| projects_in(&home, open))
 }
 
 fn projects_in(home: &Path, open: Option<&Path>) -> Vec<Project> {
+    let hidden = remembered_projects(home, HIDDEN);
     let mut folders = crate::session::recent_folders(&home.join("sessions/projects"));
+    folders.retain(|it| !hidden.contains(it));
     if let Some(open) = open.filter(|open| !folders.iter().any(|it| it == open)) {
         folders.insert(0, open.to_path_buf());
     }
@@ -359,6 +405,13 @@ mod tests {
         ];
         assert_eq!(found, expected);
         assert_eq!(projects_in(&home, None).len(), 2);
+
+        set_hidden(&home, &first, true);
+        let names = |found: Vec<Project>| found.into_iter().map(|it| it.name).collect::<Vec<_>>();
+        assert_eq!(names(projects_in(&home, None)), ["second"]);
+        assert_eq!(last_project_in(&home), Some(second));
+        set_hidden(&home, &first, false);
+        assert_eq!(names(projects_in(&home, None)), ["first", "second"]);
         let _ = std::fs::remove_dir_all(root);
     }
 

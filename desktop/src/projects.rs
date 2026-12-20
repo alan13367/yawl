@@ -4,9 +4,9 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use rune::Waker;
+use rune::{PointerPress, Tx, Waker};
 use yawl::desktop::{self, Earlier, GitAction, Project, Session};
 
 use crate::app::{focused, ring};
@@ -14,6 +14,10 @@ use crate::{App, Page, Stage};
 
 /// How many sessions of a project show until the user asks for all.
 const SHOWN: usize = 5;
+/// How often to look for a session the list lacks, in milliseconds.
+const LOOK_AGAIN: u128 = 250;
+/// How long the line at the end of the list stays.
+const NOTICE: Duration = Duration::from_secs(8);
 
 #[derive(Default)]
 pub(crate) struct Projects {
@@ -26,8 +30,30 @@ pub(crate) struct Projects {
     /// A session to open once its project is.
     wanted: Option<String>,
     reading: Reading,
-    /// The open session, and whether its turn ran, when the list was read.
-    read_for: (String, bool),
+    /// What [`App::follow_projects`] last read the list for.
+    read_for: (String, bool, u128),
+    /// The session whose line asks whether to delete it.
+    deleting: Option<String>,
+    /// The project whose menu is open, and where it was asked for.
+    pub(crate) menu: Option<(PathBuf, PointerPress)>,
+    pub(crate) notice: Option<Notice>,
+}
+
+/// What just happened to the list, with a way back where there is one.
+pub(crate) struct Notice {
+    pub(crate) text: String,
+    pub(crate) removal: Option<Removal>,
+    /// `None` while the pointer is on it.
+    until: Option<Instant>,
+}
+
+/// A project that was taken out of the list.
+pub(crate) struct Removal {
+    place: usize,
+    project: Project,
+    /// The session that was open, if it has a log, and what was being written
+    /// in it. `None` when another project was open.
+    open: Option<(Option<String>, String)>,
 }
 
 /// Reads the list on its own thread, one at a time.
@@ -52,12 +78,16 @@ pub(crate) enum Line<'a> {
         collapsed: bool,
         /// What a session hidden in a closed project is doing.
         mark: Option<Mark>,
+        /// Its menu is open.
+        chosen: bool,
     },
     Session {
         project: &'a Project,
         session: &'a Earlier,
         open: bool,
         mark: Option<Mark>,
+        /// It asks whether to delete the session.
+        deleting: bool,
     },
     /// Shows all sessions, or the latest ones again.
     Fold { project: &'a Project, all: bool },
@@ -73,13 +103,6 @@ pub(crate) enum Mark {
     Done,
     /// It waits for an answer.
     Asking,
-}
-
-/// A session the user is asked about before it is deleted.
-pub(crate) struct Deletion {
-    pub(crate) project: PathBuf,
-    pub(crate) session: Earlier,
-    pub(crate) problem: Option<String>,
 }
 
 struct Background {
@@ -156,6 +179,29 @@ impl Projects {
         self.rows.len()
     }
 
+    fn note(&mut self, text: String, removal: Option<Removal>, tx: &mut Tx) {
+        self.notice = Some(Notice {
+            text,
+            removal,
+            until: Some(Instant::now() + NOTICE),
+        });
+        tx.wake_after(NOTICE);
+    }
+
+    /// Takes the notice away when its time is over. Returns whether it did,
+    /// and else how long it has left.
+    fn expire_notice(&mut self) -> (bool, Option<Duration>) {
+        let Some(until) = self.notice.as_ref().and_then(|it| it.until) else {
+            return (false, None);
+        };
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            self.notice = None;
+            return (true, None);
+        }
+        (false, Some(left))
+    }
+
     fn mark(&self, id: &str) -> Option<Mark> {
         let mut background = self.background.iter();
         Some(background.find(|it| it.session.id() == id)?.mark())
@@ -183,6 +229,7 @@ impl App {
                     project,
                     collapsed,
                     mark: marks.max().filter(|_| collapsed),
+                    chosen: matches!(&projects.menu, Some((path, _)) if *path == project.path),
                 }
             }
             Row::Session(place, number) => {
@@ -193,6 +240,7 @@ impl App {
                     session,
                     open: is_open(&session.id),
                     mark: mark(&session.id),
+                    deleting: projects.deleting.as_ref() == Some(&session.id),
                 }
             }
             Row::Fold(place) => {
@@ -240,14 +288,20 @@ impl App {
     }
 
     /// Reads the list again when another session is open or a turn started or
-    /// ended.
+    /// ended. A new session gets into it with its first message, which is
+    /// written a moment after the turn starts.
     pub(crate) fn follow_projects(&mut self) {
         let Stage::Session(session) = &self.stage else {
             return;
         };
-        let (id, running) = &self.projects.read_for;
-        if id != session.id() || *running != session.is_running() {
-            self.projects.read_for = (session.id().to_string(), session.is_running());
+        let mut listed = self.projects.list.iter().flat_map(|it| &it.sessions);
+        let looks = match session.turn_time() {
+            Some(time) if !listed.any(|it| it.id == session.id()) => time.as_millis() / LOOK_AGAIN,
+            _ => 0,
+        };
+        let now = (session.id().to_string(), session.is_running(), looks);
+        if self.projects.read_for != now {
+            self.projects.read_for = now;
             self.arrange_projects();
             self.read_projects();
         }
@@ -258,16 +312,21 @@ impl App {
     pub(crate) fn poll_projects(&mut self) -> (bool, Option<Duration>) {
         let found = &self.projects.reading.found;
         let found = found.lock().unwrap_or_else(PoisonError::into_inner).take();
-        let mut changed = found.is_some();
+        let (mut changed, mut next) = self.projects.expire_notice();
         if let Some(list) = found {
-            self.projects.list = list;
             self.projects.reading.busy = false;
-            self.arrange_projects();
-            if std::mem::take(&mut self.projects.reading.again) {
+            let outdated = std::mem::take(&mut self.projects.reading.again);
+            // What was removed meanwhile would show up once more.
+            if !outdated || self.projects.list.is_empty() {
+                self.projects.list = list;
+                self.arrange_projects();
+                changed = true;
+            }
+            if outdated {
                 self.read_projects();
             }
         }
-        let (mut next, mut ended) = (None, false);
+        let mut ended = false;
         for it in &mut self.projects.background {
             let before = it.mark();
             it.session.poll();
@@ -379,20 +438,140 @@ impl App {
         self.open(None);
     }
 
-    pub(crate) fn delete_confirmed(&mut self) {
-        let Some(mut deletion) = self.deleting.take() else {
+    /// Opens the project again, with what was being written in it.
+    fn reopen(&mut self, draft: &str) {
+        self.open(None);
+        if !draft.is_empty()
+            && let Some(session) = self.session()
+        {
+            session.set_draft(draft, draft.len());
+            self.pull();
+        }
+    }
+
+    /// Asks about deleting a session in its own line, or stops asking.
+    pub(crate) fn ask_to_delete(&mut self, id: &str) {
+        let asked = self.projects.deleting.take();
+        self.projects.deleting = Some(id.to_string()).filter(|_| asked.as_deref() != Some(id));
+    }
+
+    /// Keeps the session that was asked about. Returns whether one was.
+    pub(crate) fn keep_session(&mut self) -> bool {
+        self.projects.deleting.take().is_some()
+    }
+
+    /// Deletes a session, which ends what it was doing.
+    pub(crate) fn delete_session(&mut self, project: &Path, id: &str, tx: &mut Tx) {
+        self.projects.deleting = None;
+        let mut reopen = None;
+        if let Some(open) = self.session().filter(|open| open.id() == id) {
+            if open.is_working() {
+                reopen = Some(open.draft().0);
+                self.leave_session();
+            } else {
+                open.delete();
+                if open.id() != id {
+                    self.forget_session(id);
+                }
+                return self.pull();
+            }
+        }
+        // Dropping it ends its work, so nothing writes its log any more.
+        self.projects.background.retain(|it| it.session.id() != id);
+        match desktop::delete_session(project, id) {
+            Ok(()) => self.forget_session(id),
+            Err(error) => {
+                let text = format!("Could not delete the session: {error}");
+                self.projects.note(text, None, tx);
+            }
+        }
+        self.read_projects();
+        if let Some(draft) = reopen {
+            self.reopen(&draft);
+        }
+    }
+
+    /// Takes a deleted session out of the list before it is read again.
+    fn forget_session(&mut self, id: &str) {
+        for project in &mut self.projects.list {
+            project.sessions.retain(|it| it.id != id);
+        }
+        self.arrange_projects();
+    }
+
+    /// Whether a session of `project` would be stopped by leaving it.
+    pub(crate) fn is_at_work(&self, project: &Path) -> bool {
+        let open = match &self.stage {
+            Stage::Session(session) => Some(session),
+            _ => None,
+        };
+        let background = self.projects.background.iter().map(|it| &it.session);
+        let mut sessions = background.chain(open);
+        sessions.any(|it| it.folder() == project && it.is_working())
+    }
+
+    /// Takes a project out of the list. Its sessions stay on disk, and opening
+    /// the project brings it back.
+    pub(crate) fn remove_project(&mut self, project: &Path, tx: &mut Tx) {
+        let mut list = self.projects.list.iter();
+        let Some(place) = list.position(|it| it.path == project) else {
             return;
         };
-        let id = &deletion.session.id;
-        match self.session() {
-            Some(open) if open.id() == id => open.delete(),
-            _ => {
-                if let Err(error) = desktop::delete_session(&deletion.project, id) {
-                    deletion.problem = Some(error.to_string());
-                    self.deleting = Some(deletion);
-                }
-                self.read_projects();
-            }
+        if self.is_at_work(project) {
+            return;
+        }
+        desktop::hide_project(project);
+        let project = self.projects.list.remove(place);
+        let background = &mut self.projects.background;
+        background.retain(|it| it.session.folder() != project.path);
+        let open = (self.project.as_ref() == Some(&project.path)).then(|| {
+            let id = self.session().map(|open| open.id().to_string());
+            let id = id.filter(|id| project.sessions.iter().any(|it| it.id == *id));
+            let draft = self.leave_session();
+            self.project = None;
+            self.draft = focused(String::new());
+            (id, draft)
+        });
+        let text = format!("Removed {}", project.name);
+        let removal = Removal {
+            place,
+            project,
+            open,
+        };
+        self.projects.note(text, Some(removal), tx);
+        self.arrange_projects();
+        self.read_projects();
+    }
+
+    pub(crate) fn undo_removal(&mut self, tx: &mut Tx) {
+        let notice = self.projects.notice.take();
+        let Some(removal) = notice.and_then(|it| it.removal) else {
+            return;
+        };
+        let path = removal.project.path.clone();
+        desktop::show_project(&path);
+        tx.scroll_into_view(format!("project-{}", removal.project.folder));
+        let list = &mut self.projects.list;
+        if !list.iter().any(|it| it.path == path) {
+            list.insert(removal.place.min(list.len()), removal.project);
+        }
+        self.arrange_projects();
+        // Unless the user went on with another project.
+        if let Some((id, draft)) = removal.open
+            && self.project.is_none()
+        {
+            self.projects.wanted = id;
+            self.project = Some(path);
+            self.reopen(&draft);
+        }
+        self.read_projects();
+    }
+
+    /// Keeps the notice while the pointer is on it.
+    pub(crate) fn hold_notice(&mut self, hold: bool, tx: &mut Tx) {
+        if let Some(notice) = &mut self.projects.notice {
+            notice.until = (!hold).then(|| Instant::now() + NOTICE);
+            tx.wake_after(NOTICE);
         }
     }
 

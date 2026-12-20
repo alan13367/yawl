@@ -20,24 +20,6 @@ const LIST_HEIGHT: f32 = 340.0;
 
 /// The open dialog, if there is one.
 pub(crate) fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
-    if let Some(deletion) = &s.deleting {
-        let actions = [
-            button("Keep", ButtonVariant::Ghost, |s| s.deleting = None, k),
-            button("Delete", ButtonVariant::Danger, App::delete_confirmed, k),
-        ];
-        Dialog::alert("delete-session", "Delete this session?")
-            .open(true)
-            .fit()
-            .body_padded(true)
-            .child(match &deletion.problem {
-                Some(problem) => message(problem, k).color(k.c.danger.fg),
-                None => message(&deletion.session.title, k),
-            })
-            .footer(buttons(actions))
-            .on_close(|s: &mut App| s.deleting = None)
-            .build(k, layer);
-        return;
-    }
     let Stage::Session(session) = &s.stage else {
         return;
     };

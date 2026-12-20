@@ -12,7 +12,7 @@ use yawl::desktop::{
 };
 
 use crate::git::Review;
-use crate::projects::{Deletion, Projects};
+use crate::projects::Projects;
 use crate::settings::Fields;
 use crate::timeline::Timeline;
 use crate::{menu, transcript};
@@ -49,8 +49,6 @@ pub(crate) struct App {
     pub(crate) panel: Option<Panel>,
     pub(crate) open_process: Option<String>,
     pub(crate) open_subagent: Option<String>,
-    /// A session to delete once the user confirms.
-    pub(crate) deleting: Option<Deletion>,
     pub(crate) draft: TextEdit,
     /// The search text or the value typed in the open menu.
     pub(crate) menu_text: TextEdit,
@@ -92,7 +90,6 @@ impl App {
             panel: None,
             open_process: None,
             open_subagent: None,
-            deleting: None,
             draft: focused(String::new()),
             menu_text: TextEdit::default(),
             answer: TextEdit::default(),
@@ -320,8 +317,8 @@ impl App {
     }
 
     pub(crate) fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.deleting.is_some() {
-            return false;
+        if key.key == Key::Escape && self.keep_session() {
+            return true;
         }
         if menu::key(self, key) {
             return true;

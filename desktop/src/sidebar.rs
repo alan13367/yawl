@@ -1,17 +1,27 @@
 //! Every project with its sessions, and the way to settings.
 
-use rune::{El, Icon, Tx, el, text};
+use rune::{Color, El, Icon, Transition, Tx, el, row, text};
 use rune_kit::shell::{RowStatus, Sidebar, SidebarRow};
-use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, glyphs};
+use rune_kit::{
+    Button, ButtonSkin, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, MenuItem,
+    context_menu, glyphs,
+};
 use yawl::desktop::{Earlier, Project};
 
-use crate::projects::{Deletion, Line, Mark};
+use crate::projects::{Line, Mark, Notice};
 use crate::{App, Stage, icons};
 
 const ROW: f32 = 31.0;
 const ACTION: f32 = 30.0;
 
-pub(crate) fn view(s: &App, k: &Kit) -> El {
+/// What opens a folder in the system's own file manager.
+const REVEAL: &str = if cfg!(target_os = "macos") {
+    "Show in Finder"
+} else {
+    "Show in file manager"
+};
+
+pub(crate) fn view(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let action = |label: &str, icon: &'static Icon, shortcut: &str| {
         SidebarRow::new(label)
             .icon(icon)
@@ -26,6 +36,9 @@ pub(crate) fn view(s: &App, k: &Kit) -> El {
             .key(command)
     };
     let mut sidebar = Sidebar::new().label("Projects");
+    if let Some(notice) = &s.projects.notice {
+        sidebar = sidebar.footer(notice_line(notice, k));
+    }
     if matches!(s.stage, Stage::Session(_)) {
         let new = action("New session", &glyphs::PLUS, "⌘N")
             .on_select(|s: &mut App, _| s.new_session())
@@ -57,7 +70,7 @@ pub(crate) fn view(s: &App, k: &Kit) -> El {
         .px(8.0)
         .pt(12.0);
     let kit = k.clone();
-    sidebar
+    let list = sidebar
         .header(heading)
         .row_height(ROW)
         .virtual_rows(
@@ -73,7 +86,83 @@ pub(crate) fn view(s: &App, k: &Kit) -> El {
                     .map_or_else(el, |line| line_of(line, &kit))
             },
         )
-        .build(k)
+        .build(k);
+    project_menu(s, list, k, layer)
+}
+
+/// The menu of the project that was clicked with the other button.
+fn project_menu(s: &App, list: El, k: &Kit, layer: &mut Vec<El>) -> El {
+    let menu = s.projects.menu.as_ref();
+    let shown = context_menu("project-menu", list, menu.map(|(_, point)| *point));
+    let Some((project, _)) = menu else {
+        return shown.build(k, layer);
+    };
+    let item = |label: &str, icon: &'static Icon, act: fn(&mut App, &std::path::Path, &mut Tx)| {
+        let project = project.clone();
+        MenuItem::new(label)
+            .key(label)
+            .icon(icon)
+            .on_select_tx(move |s: &mut App, tx| {
+                s.projects.menu = None;
+                act(s, &project, tx);
+            })
+    };
+    let mut remove = item("Remove from sidebar", &glyphs::EYE_OFF, App::remove_project);
+    if s.is_at_work(project) {
+        remove = remove
+            .aria_disabled(true)
+            .description("A session is still at work");
+    }
+    shown
+        .min_width(190.0)
+        .item(item("New session", &glyphs::PLUS, |s, project, _| {
+            s.start_in(project);
+        }))
+        .item(item(REVEAL, &glyphs::FOLDER, |_, project, tx| {
+            let _ = tx.reveal_path(project);
+        }))
+        .separator()
+        .item(remove)
+        .on_close(|s: &mut App| s.projects.menu = None)
+        .build(k, layer)
+}
+
+/// Says what happened to the list, where the eye already is.
+fn notice_line(notice: &Notice, k: &Kit) -> El {
+    let undo = notice.removal.as_ref().map(|_| {
+        Button::new("Undo")
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press(App::undo_removal)
+            .build(k)
+            .key("undo")
+    });
+    let color = if undo.is_some() {
+        k.c.text_muted
+    } else {
+        k.c.danger.fg
+    };
+    row()
+        .key("notice")
+        .role("status")
+        .w_full()
+        .min_h(ACTION)
+        .pl(8.0)
+        .pr(4.0)
+        .py(4.0)
+        .gap(8.0)
+        .items_center()
+        .on_hover_change(App::hold_notice)
+        .child(
+            text(notice.text.clone())
+                .font(k.ty.ui)
+                .color(color)
+                .wrap()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        )
+        .children(undo)
 }
 
 fn line_of(line: Line, k: &Kit) -> El {
@@ -82,13 +171,22 @@ fn line_of(line: Line, k: &Kit) -> El {
             project,
             collapsed,
             mark,
-        } => project_row(project, collapsed, mark, k),
+            chosen,
+        } => project_row(project, collapsed, mark, chosen, k),
         Line::Session {
             project,
             session,
             open,
             mark,
+            deleting: false,
         } => session_row(project, session, open, mark, k),
+        Line::Session {
+            project,
+            session,
+            open,
+            mark,
+            deleting: true,
+        } => deletion_row(project, session, open, mark, k),
         Line::Fold { project, all } => {
             let label = if all {
                 "Show fewer".into()
@@ -108,7 +206,13 @@ fn line_of(line: Line, k: &Kit) -> El {
 }
 
 /// The name opens and closes the project. Its button starts a session there.
-fn project_row(project: &Project, collapsed: bool, mark: Option<Mark>, k: &Kit) -> El {
+fn project_row(
+    project: &Project,
+    collapsed: bool,
+    mark: Option<Mark>,
+    chosen: bool,
+    k: &Kit,
+) -> El {
     let path = project.path.clone();
     let row = SidebarRow::new(project.name.clone())
         .icon(if collapsed {
@@ -119,6 +223,7 @@ fn project_row(project: &Project, collapsed: bool, mark: Option<Mark>, k: &Kit) 
         .title_style(k.ty.ui_medium)
         .detail(project.sessions.len().to_string())
         .height(ROW)
+        .selected(chosen)
         .select_only()
         .on_select(move |s: &mut App, _: &mut Tx| s.toggle_project(&path));
     let path = project.path.clone();
@@ -135,7 +240,12 @@ fn project_row(project: &Project, collapsed: bool, mark: Option<Mark>, k: &Kit) 
                 .group_opacity(0.0, 1.0),
         ),
     };
-    row.build(k).help(project.folder.clone())
+    let path = project.path.clone();
+    row.build(k)
+        .help(project.folder.clone())
+        .on_secondary_press(move |s: &mut App, point, _| {
+            s.projects.menu = Some((path.clone(), point));
+        })
 }
 
 fn session_row(
@@ -153,19 +263,58 @@ fn session_row(
         .selected(open)
         .select_only()
         .on_select(move |s: &mut App, _: &mut Tx| s.go_to(&path, &id));
-    let (path, session) = (project.path.clone(), session.clone());
     let row = match mark {
-        // Nothing at work can be deleted.
         Some(mark) => row.status(status(mark, k)),
-        None => row.on_close(move |s: &mut App, _: &mut Tx| {
-            s.deleting = Some(Deletion {
-                project: path.clone(),
-                session: session.clone(),
-                problem: None,
-            });
-        }),
+        None => row,
     };
-    row.build(k)
+    let id = session.id.clone();
+    row.on_close(move |s: &mut App, _: &mut Tx| s.ask_to_delete(&id))
+        .build(k)
+}
+
+/// A session's line that asks before it deletes. The button comes out of the ✕,
+/// which stays where it is and now means no, as do the rest of the line and
+/// leaving it. So a double click on the ✕ deletes nothing.
+fn deletion_row(
+    project: &Project,
+    session: &Earlier,
+    open: bool,
+    mark: Option<Mark>,
+    k: &Kit,
+) -> El {
+    let label = match mark {
+        Some(Mark::Alive | Mark::Running | Mark::Asking) => "Stop & delete",
+        Some(Mark::Done) | None => "Delete",
+    };
+    let (path, id) = (project.path.clone(), session.id.clone());
+    // Solid, because this one cannot be taken back.
+    let skin = ButtonSkin::for_variant(k, ButtonVariant::Danger)
+        .fill(Color::srgb_u8(204, 44, 48))
+        .ink(Color::WHITE);
+    let delete = Button::new(label)
+        .skin(skin)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut App, tx: &mut Tx| s.delete_session(&path, &id, tx))
+        .build(k)
+        .key("delete")
+        .transition(Transition::offset(14.0, 0.0).combined(Transition::opacity()));
+    let id = session.id.clone();
+    SidebarRow::new(session.title.clone())
+        .depth(1)
+        .height(ROW)
+        .selected(open)
+        .select_only()
+        .trailing(delete)
+        .on_select(|s: &mut App, _: &mut Tx| {
+            s.keep_session();
+        })
+        .on_close(move |s: &mut App, _: &mut Tx| s.ask_to_delete(&id))
+        .build(k)
+        .on_hover_change(|s: &mut App, inside, _| {
+            if !inside {
+                s.keep_session();
+            }
+        })
 }
 
 fn status(mark: Mark, k: &Kit) -> RowStatus {

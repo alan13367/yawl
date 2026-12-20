@@ -13,7 +13,10 @@ const RECENT: usize = 6;
 pub(crate) fn welcome(s: &App, problem: Option<&str>, k: &Kit) -> El {
     let (title, detail) = match problem {
         Some(problem) => ("This project could not be opened", problem),
-        None => ("Open a project", "Yawl works in one folder at a time."),
+        None => (
+            "Open a project",
+            "Pick one you used before, or choose its folder.",
+        ),
     };
     let mut actions = row().gap(8.0).child(
         Button::new("Choose folder…")
