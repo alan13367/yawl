@@ -5,6 +5,7 @@
 //! only timestamps, never queries. When the file cannot be used, the pace
 //! falls back to this process alone.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -29,8 +30,9 @@ const MAX_QUEUE_MS: u64 = 3 * 60_000;
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(50);
 
-/// The last state this process saw, for when the file cannot be read or written.
-static MEMORY: Mutex<Option<(PathBuf, PaceState)>> = Mutex::new(None);
+/// The last state this process saw in each file, for when it cannot be read or
+/// written.
+static MEMORY: Mutex<BTreeMap<PathBuf, PaceState>> = Mutex::new(BTreeMap::new());
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -159,14 +161,11 @@ impl Pace {
     }
 
     fn update<T>(&self, change: impl FnOnce(&mut PaceState, u64) -> T) -> T {
+        // The file comes first, so waiting for it holds up nobody else.
+        let mut file = self.open_locked();
         let mut memory = MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
         let now = unix_ms();
-        let remembered = memory
-            .as_ref()
-            .filter(|(path, _)| *path == self.path)
-            .map(|(_, state)| *state)
-            .unwrap_or_default();
-        let mut file = self.open_locked();
+        let remembered = memory.get(&self.path).copied().unwrap_or_default();
         let mut state = file.as_mut().map_or(remembered, read_state);
         state.include(remembered);
         state.sanitize(now);
@@ -175,7 +174,7 @@ impl Pace {
         if let Some(file) = &mut file {
             let _ = write_state(file, &state);
         }
-        *memory = Some((self.path.clone(), state));
+        memory.insert(self.path.clone(), state);
         output
     }
 
