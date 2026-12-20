@@ -65,6 +65,17 @@ fn empty(session: &Session, k: &Kit) -> El {
     let welcome = session.welcome();
     let faint = |content: &String| text(content.clone()).font(k.ty.ui).color(k.c.text_faint);
     let facts = welcome.facts.iter().map(faint).collect::<Vec<_>>();
+    let scratch = session.is_scratch();
+    let title = if scratch {
+        "What can I help with?"
+    } else {
+        "What should we build?"
+    };
+    let location = if scratch {
+        "Scratch chat. Files stay in this chat's own folder.".to_string()
+    } else {
+        welcome.location.clone()
+    };
     let idea = |glyph: &'static Icon, title: &'static str, prompt: &'static str| {
         col()
             .key(title)
@@ -80,48 +91,65 @@ fn empty(session: &Session, k: &Kit) -> El {
             .child(icon(glyph, 16.0).color(k.c.text_accent))
             .child(text(title).font(k.ty.ui_medium).color(k.c.text_base).wrap())
     };
-    el().w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(24.0)
-        .center()
-        .child(
-            col()
-                .w_full()
-                .max_w(COLUMN)
-                .items_center()
-                .gap(8.0)
-                .child(icon(&icons::LOGO, 52.0).color(k.c.text_base))
-                .child(
-                    text("What should we build?")
-                        .font(TextStyle::new(26.0, 600.0).lh(34.0))
-                        .color(k.c.text_base),
-                )
-                .child(faint(&welcome.location))
-                .children(facts)
-                .child(
-                    row()
-                        .key("ideas")
-                        .w_full()
-                        .pt(20.0)
-                        .gap(10.0)
-                        .child(idea(
-                            &glyphs::SEARCH,
-                            "Explain how this project works",
-                            "Explain how this project is structured and how its main parts work together.",
-                        ))
-                        .child(idea(
-                            &icons::BRANCH,
-                            "Review my uncommitted changes",
-                            "Review my uncommitted changes for bugs and anything I missed.",
-                        ))
-                        .child(idea(
-                            &icons::TERMINAL,
-                            "Run the tests and fix what fails",
-                            "Run the test suite and fix what fails.",
-                        )),
-                ),
-        )
+    let ideas = if scratch {
+        row()
+            .key("ideas")
+            .w_full()
+            .pt(20.0)
+            .gap(10.0)
+            .child(idea(
+                &glyphs::SEARCH,
+                "Explain a concept",
+                "Explain a concept I ask about, with a concrete example.",
+            ))
+            .child(idea(
+                &icons::TERMINAL,
+                "Build a small script",
+                "Create a small script in this chat's scratch folder and show me how to run it.",
+            ))
+            .child(idea(
+                &icons::BRANCH,
+                "Review some code",
+                "Review the code I share for bugs and suggest focused improvements.",
+            ))
+    } else {
+        row()
+            .key("ideas")
+            .w_full()
+            .pt(20.0)
+            .gap(10.0)
+            .child(idea(
+                &glyphs::SEARCH,
+                "Explain how this project works",
+                "Explain how this project is structured and how its main parts work together.",
+            ))
+            .child(idea(
+                &icons::BRANCH,
+                "Review my uncommitted changes",
+                "Review my uncommitted changes for bugs and anything I missed.",
+            ))
+            .child(idea(
+                &icons::TERMINAL,
+                "Run the tests and fix what fails",
+                "Run the test suite and fix what fails.",
+            ))
+    };
+    el().w_full().grow(1.0).min_h(0.0).px(24.0).center().child(
+        col()
+            .w_full()
+            .max_w(COLUMN)
+            .items_center()
+            .gap(8.0)
+            .child(icon(&icons::LOGO, 52.0).color(k.c.text_base))
+            .child(
+                text(title)
+                    .font(TextStyle::new(26.0, 600.0).lh(34.0))
+                    .color(k.c.text_base),
+            )
+            .child(faint(&location))
+            .children(facts)
+            .child(ideas),
+    )
 }
 
 fn shown(s: &App, index: usize, k: &Kit) -> El {

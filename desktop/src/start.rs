@@ -4,7 +4,7 @@ use rune::{El, ScrollSpec, Tx, col, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Markdown, Spinner, glyphs};
 use yawl::desktop::{Project, Setup, Trust, Untrusted};
 
-use crate::{App, buttons, card, menu};
+use crate::{App, buttons, card, icons, menu};
 
 const WIDTH: f32 = 600.0;
 /// How many projects to offer while none is open.
@@ -12,15 +12,22 @@ const RECENT: usize = 6;
 
 pub(crate) fn welcome(s: &App, problem: Option<&str>, k: &Kit) -> El {
     let (title, detail) = match problem {
-        Some(problem) => ("This project could not be opened", problem),
+        Some(problem) => ("This workspace could not be opened", problem),
         None => (
-            "Open a project",
-            "Pick one you used before, or choose its folder.",
+            "Start a chat",
+            "Open a project, or start a new chat without choosing a folder.",
         ),
     };
     let mut actions = row().gap(8.0).child(
-        Button::new("Choose folder…")
+        Button::new("New chat")
             .variant(ButtonVariant::Contrast)
+            .on_press(App::new_chat)
+            .build(k)
+            .key("new-chat"),
+    );
+    actions = actions.child(
+        Button::new("Choose folder…")
+            .variant(ButtonVariant::Neutral)
             .on_press(App::choose_project)
             .build(k)
             .key("choose"),
@@ -46,7 +53,12 @@ pub(crate) fn welcome(s: &App, problem: Option<&str>, k: &Kit) -> El {
 }
 
 fn recent_row(project: &Project, index: usize, k: &Kit) -> El {
-    let path = project.path.clone();
+    let workspace = project.workspace.clone();
+    let glyph = if workspace.is_scratch() {
+        &icons::CHAT
+    } else {
+        &glyphs::FOLDER
+    };
     row()
         .key(format!("recent-{index}"))
         .w_full()
@@ -58,8 +70,8 @@ fn recent_row(project: &Project, index: usize, k: &Kit) -> El {
         .radius(k.radius.lg)
         .hover_fill(k.c.hover)
         .focusable(true)
-        .on_press(move |s: &mut App, _: &mut Tx| s.open_project(path.clone()))
-        .child(icon(&glyphs::FOLDER, 15.0).color(k.c.icon_muted))
+        .on_press(move |s: &mut App, _: &mut Tx| s.open_workspace(workspace.clone()))
+        .child(icon(glyph, 15.0).color(k.c.icon_muted))
         .child(
             text(project.name.clone())
                 .font(k.ty.ui_medium)
@@ -102,8 +114,8 @@ pub(crate) fn trust(project: &Untrusted, k: &Kit) -> El {
             .build(k)
             .key(key)
     };
-    let why = "Project settings can run commands on this computer. Use them only if you trust \
-               where the project comes from.";
+    let why = "What a folder brings can run commands on this computer. Use it only if you trust \
+               where the folder comes from.";
     let content = [
         paragraph(why, k),
         card(k).child(about),
@@ -123,7 +135,7 @@ pub(crate) fn trust(project: &Untrusted, k: &Kit) -> El {
             answer("Trust", ButtonVariant::Contrast, Trust::Always, "always"),
         ]),
     ];
-    page("trust", "Do you trust this project?", content, k)
+    page("trust", "Do you trust this folder?", content, k)
 }
 
 pub(crate) fn setup(s: &App, setup: &Setup, k: &Kit) -> El {

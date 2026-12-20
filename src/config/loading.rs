@@ -25,17 +25,26 @@ impl Config {
         Self::load_from(home.join(".yawl"), work_dir.join(".yawl"))
     }
 
+    /// Loads only global configuration for a Yawl-managed scratch workspace.
+    /// Project config is deliberately not read from the scratch directory.
+    pub(crate) fn load_scratch(root: &Path) -> Result<Config, Error> {
+        let home = std::env::home_dir()
+            .ok_or_else(|| Error::Config("cannot find the home directory".into()))?;
+        Self::load_scratch_from(home.join(".yawl"), root)
+    }
+
+    fn load_scratch_from(home_dir: PathBuf, root: &Path) -> Result<Config, Error> {
+        let root = crate::paths::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let mut cfg = Self::load_global(home_dir, root.join(".yawl"))?;
+        cfg.set_scratch_root(root);
+        Ok(cfg)
+    }
+
     /// `project_dir` is the `.yawl` directory of the project to work in.
     pub(crate) fn load_from(home_dir: PathBuf, project_dir: PathBuf) -> Result<Config, Error> {
-        let mut cfg = Self::defaults(home_dir, project_dir);
-        let global = cfg.global_config_path();
+        let mut cfg = Self::load_global(home_dir, project_dir)?;
         let project = cfg.project_config_path();
         let shown_project = cfg.shown_project_config_path();
-        if let Some(file) = read_config_file(&global, &global)? {
-            cfg.apply(file)
-                .map_err(|e| Error::Config(format!("{}: {e}", global.display())))?;
-        }
-        cfg.global_skill_dirs.clone_from(&cfg.skill_dirs);
         if let Some(file) = read_config_file(&project, &shown_project)? {
             let has_skill_override = file.skill_dirs.is_some();
             // Provider endpoints, base URLs, and credentials stay pending
@@ -49,6 +58,17 @@ impl Config {
                 cfg.project_skill_dirs = Some(cfg.skill_dirs.clone());
             }
         }
+        Ok(cfg)
+    }
+
+    fn load_global(home_dir: PathBuf, project_dir: PathBuf) -> Result<Config, Error> {
+        let mut cfg = Self::defaults(home_dir, project_dir);
+        let global = cfg.global_config_path();
+        if let Some(file) = read_config_file(&global, &global)? {
+            cfg.apply(file)
+                .map_err(|e| Error::Config(format!("{}: {e}", global.display())))?;
+        }
+        cfg.global_skill_dirs.clone_from(&cfg.skill_dirs);
         Ok(cfg)
     }
 
@@ -101,6 +121,8 @@ impl Config {
             home_dir,
             work_dir,
             project_dir,
+            workspace: super::WorkspaceKind::Project,
+            scratch_root: None,
             project_config_restricted: false,
         }
     }
@@ -156,9 +178,17 @@ impl Config {
     }
 
     pub(crate) fn reload(&self) -> Result<Config, Error> {
-        let mut reloaded = Self::load_from(self.home_dir.clone(), self.project_dir.clone())?;
+        let mut reloaded = if self.workspace == crate::config::WorkspaceKind::Scratch {
+            Self::load_global(self.home_dir.clone(), self.project_dir.clone())?
+        } else {
+            Self::load_from(self.home_dir.clone(), self.project_dir.clone())?
+        };
+        reloaded.workspace = self.workspace;
+        reloaded.scratch_root.clone_from(&self.scratch_root);
+        reloaded.work_dir.clone_from(&self.work_dir);
+        reloaded.project_dir.clone_from(&self.project_dir);
         reloaded.project_skills_trusted = self.project_skills_trusted;
-        if self.project_skills_trusted {
+        if self.workspace == super::WorkspaceKind::Project && self.project_skills_trusted {
             reloaded.apply_project_trusted_config()?;
         }
         Ok(reloaded)
@@ -448,6 +478,48 @@ mod tests {
         assert!(error.contains(".yawl"), "{error}");
         assert!(!error.contains(&root.display().to_string()), "{error}");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn scratch_config_ignores_project_files_on_load_and_reload() -> Result<(), Error> {
+        let root = crate::test_support::unique_temp_dir("config-scratch");
+        let home = root.join("home/.yawl");
+        let scratch = home.join("scratch/chat");
+        std::fs::create_dir_all(&home)?;
+        std::fs::create_dir_all(scratch.join(".yawl"))?;
+        let scratch = crate::paths::canonicalize(&scratch)?;
+        std::fs::write(
+            home.join("config.json"),
+            r#"{"model":"global","verify_command":"global check"}"#,
+        )?;
+        let project_file = scratch.join(".yawl/config.json");
+        std::fs::write(
+            &project_file,
+            r#"{"model":"project","verify_command":"project check"}"#,
+        )?;
+
+        let config = Config::load_scratch_from(home.clone(), &scratch)?;
+        assert_eq!(config.workspace(), crate::config::WorkspaceKind::Scratch);
+        assert_eq!(config.scratch_root(), scratch);
+        assert_eq!(config.work_dir, scratch);
+        assert_eq!(config.model.as_deref(), Some("global"));
+        assert_eq!(config.verify_command.as_deref(), Some("global check"));
+        assert!(!config.project_config_restricted());
+
+        // Even a broken project file stays irrelevant when settings reload.
+        std::fs::write(&project_file, "{")?;
+        std::fs::write(
+            home.join("config.json"),
+            r#"{"model":"reloaded","verify_command":"global check"}"#,
+        )?;
+        let reloaded = config.reload()?;
+        assert_eq!(reloaded.workspace(), crate::config::WorkspaceKind::Scratch);
+        assert_eq!(reloaded.scratch_root(), scratch);
+        assert_eq!(reloaded.work_dir, scratch);
+        assert_eq!(reloaded.model.as_deref(), Some("reloaded"));
+        assert_eq!(reloaded.verify_command.as_deref(), Some("global check"));
+        let _ = std::fs::remove_dir_all(root);
+        Ok(())
     }
 
     #[test]

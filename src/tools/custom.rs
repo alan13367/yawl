@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 
 use super::exec::valid_tool_name;
 use super::{ToolEntry, ToolImpl, ToolOutcome};
-use crate::config::Config;
+use crate::config::{Config, WorkspaceKind};
 use crate::provider::ToolSpec;
 
 pub(crate) const DEFINE_TOOL_NAME: &str = "define_tool";
@@ -926,6 +926,7 @@ pub(super) struct Toolsmith {
     project_dir: PathBuf,
     home_dir: PathBuf,
     work_dir: PathBuf,
+    workspace: WorkspaceKind,
     project_trusted: bool,
     web_browsing: bool,
     browser: bool,
@@ -940,6 +941,7 @@ impl Toolsmith {
             project_dir,
             home_dir: config.home_dir.clone(),
             work_dir: config.work_dir.clone(),
+            workspace: config.workspace(),
             project_trusted: config.project_skills_trusted(),
             web_browsing: config.web_browsing,
             browser: config.browser,
@@ -1068,7 +1070,7 @@ impl Toolsmith {
     }
 
     fn project_denied(&self) -> bool {
-        let root = crate::trust::project_root(&self.work_dir);
+        let root = crate::trust::root_in(self.workspace, &self.work_dir);
         matches!(
             crate::trust::load(&self.home_dir, &root),
             Ok(crate::trust::Decision::Denied)

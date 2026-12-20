@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::config::{read_json_object, write_json_object};
+use crate::config::{WorkspaceKind, read_json_object, write_json_object};
 use crate::error::Error;
 
 const PATH_KEY_PREFIX: &str = "path-bytes-v1:";
@@ -22,6 +22,18 @@ pub fn project_root(cwd: &Path) -> PathBuf {
         .ancestors()
         .find(|ancestor| ancestor.join(".git").exists())
         .map_or_else(|| canonical.clone(), Path::to_path_buf)
+}
+
+/// The directory a trust decision is about. A scratch chat stands for itself:
+/// a repository further up, such as one that holds the home folder, has
+/// nothing to do with it.
+pub fn root_in(workspace: WorkspaceKind, work_dir: &Path) -> PathBuf {
+    match workspace {
+        WorkspaceKind::Project => project_root(work_dir),
+        WorkspaceKind::Scratch => {
+            crate::paths::canonicalize(work_dir).unwrap_or_else(|_| work_dir.to_path_buf())
+        }
+    }
 }
 
 pub fn load(home_dir: &Path, root: &Path) -> Result<Decision, Error> {

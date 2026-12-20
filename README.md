@@ -184,10 +184,11 @@ The app is signed only for the Mac that built it, so macOS warns when it is open
 
 On any system, `cargo install --path desktop --locked` installs it as the command `yawl-desktop [PROJECT]`.
 
-Without a path it opens the current folder. Started from the desktop, it opens the project you had open last, which it keeps in `~/.yawl/desktop.json`, or else the one with your latest session. `/ps` and `/subagents` open beside the conversation.
+Without a path it opens the current folder. Started from the desktop, it opens the project or scratch workspace you had open last, which it keeps in `~/.yawl/desktop.json`, or else the project with your latest session. `/ps` and `/subagents` open beside the conversation.
 
-- The sidebar lists every project with its latest sessions, held in a window or a terminal. A click on a project's name closes or opens its list, and the button beside it starts a session there. A session that is at work goes on while you open another one, in any project; a mark shows when it is running, done, or waiting for an answer.
-- The ✕ on a session asks in the same line before it deletes: **Delete** comes out beside it, and a second click on the ✕, `Esc`, or moving away keeps the session. A session at work is stopped first. A right click on a project removes it from the sidebar, with **Undo** for a few seconds; its sessions stay on disk, and opening the folder brings it back.
+- The sidebar lists every project and a **Scratch** group with their latest sessions, held in a window or a terminal. A click on a workspace's name closes or opens its list, and the button beside it starts a session there. A session that is at work goes on while you open another one, in any workspace; a mark shows when it is running, done, or waiting for an answer.
+- The ✕ on a session asks in the same line before it deletes: **Delete** comes out beside it, and a second click on the ✕, `Esc`, or moving away keeps the session. A session at work is stopped first. A right click on a workspace removes it from the sidebar, with **Undo** for a few seconds; its sessions stay on disk, and opening the workspace brings it back.
+- **New chat** (`⇧⌘N`) starts a scratch chat without choosing a project. Each chat gets its own working directory at `~/.yawl/scratch/<session-id>/`, with its log under `~/.yawl/sessions/scratch/`. Shell, file tools, and Git work there, but this is not a sandbox: commands and absolute paths can still reach other folders. Scratch chats use global configuration and ignore `.yawl/config.json`. Tools and skills that turn up in a chat's folder, such as from a cloned repository, stay off until you open the chat again and trust the folder; a tool the model defines works right away. The folder button reveals the current chat's files. Deleting a chat keeps those files; **Delete chat and files…** in its right-click menu removes both explicitly.
 - **Chat** folds what a turn did (thoughts, tool calls, remarks on the way) into one line above the answer, such as "Worked for 42s · edited 2 files · ran 4 commands". It is open while the turn runs, and a click opens it again. A list of the changed files follows the answer.
 - **Changes** (`/git`) lists staged, changed, and new files with their line counts, next to the commit box and the history. Diffs show unified or split, with long lines wrapped on request.
 - **Settings** (`/settings`) shows each section as a page. Fields are saved with `Return`. White, the default accent color, shows as blue in the window.
@@ -198,7 +199,8 @@ Without a path it opens the current folder. Started from the desktop, it opens t
 | `Return` | Send, or steer the running turn |
 | `Tab` | Complete a command or file, or queue the message while a turn runs |
 | `Esc` | Close a menu or stop the turn |
-| `⌘N`, `⌘O` | New session, open another project |
+| `⌘N`, `⇧⌘N` | New session in this workspace, new scratch chat |
+| `⌘O` | Open another project |
 | `⌘F`, `⌘G` | Search the conversation, switch between chat and changes |
 | `⇧⌘M`, `⌘,` | Choose a model, open settings |
 
@@ -206,7 +208,7 @@ Use `Ctrl` instead of `⌘` outside macOS.
 
 ## Models and configuration
 
-Yawl reads `~/.yawl/config.json` and then `./.yawl/config.json`; project settings override global settings. All fields are optional. Use `/settings` for interactive editing or `/settings reload` after editing files. Invalid values are reported with their file and field; `yawl --doctor` can help repair them.
+Yawl reads `~/.yawl/config.json` and then `./.yawl/config.json`; project settings override global settings. Desktop scratch chats read only the global file. All fields are optional. Use `/settings` for interactive editing or `/settings reload` after editing files. Invalid values are reported with their file and field; `yawl --doctor` can help repair them.
 
 ```json
 {
@@ -278,7 +280,7 @@ Fenced code blocks render as a shaded panel: a row naming the fence's language, 
 
 ## Sessions and undo
 
-Sessions live under `~/.yawl/sessions/projects/<project-key>/`. `yawl -c` resumes the latest session in the working directory; `/resume` opens its session picker. `--session ID` resumes from any directory, and print mode reports the id on stderr, or as `session_id` in JSON. Sessions restore the selected model and reasoning effort; `-m MODEL` overrides the model for one run. A session log is append-only: every change is an event that replay applies the same way the live session did. Unreadable entries, for example from a newer Yawl version, are skipped with a warning when the session opens, and an entry cut short by a crash is dropped.
+Project sessions live under `~/.yawl/sessions/projects/<project-key>/`; desktop scratch chats use `~/.yawl/sessions/scratch/`. `yawl -c` resumes the latest session in the working directory; `/resume` opens its session picker. `--session ID` resumes a project session from any directory, while scratch chats open only in the desktop app, and print mode reports the id on stderr, or as `session_id` in JSON. Sessions restore the selected model and reasoning effort; `-m MODEL` overrides the model for one run. A session log is append-only: every change is an event that replay applies the same way the live session did. Unreadable entries, for example from a newer Yawl version, are skipped with a warning when the session opens, and an entry cut short by a crash is dropped.
 
 `/undo` restores files changed through `write_file`, `edit_file`, and `define_tool`, and removes the last turn. It does not restore file changes made by shell commands or custom tools, because a file that changed could as easily be your own edit. In a Git repository it names the files that have changed since that turn began and were not restored, so you can review them with `git diff`. Snapshots are limited to 32 MiB per file. If the agent moved Git `HEAD`, undo also soft-resets it to the pre-turn commit. When a turn's snapshot is missing, for example after copying a session log without `~/.yawl/checkpoints`, undo still removes the turn and warns that files were not restored. A session that cannot finish recovering never blocks `/new` or `/resume`. `/diff` compares files touched by the file tools with their original session contents.
 

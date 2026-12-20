@@ -18,15 +18,15 @@ mod timeline;
 mod transcript;
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use rune::{AppSpec, Chrome, Color, Cx, El, TextStyle, col, el, row, spacer, text};
+use rune::{AppSpec, Chrome, Color, Cx, El, TextStyle, Tx, col, el, row, spacer, text};
 use rune_kit::shell::{SidebarToggle, SplitView, Toolbar};
 use rune_kit::{
     Button, ButtonVariant, IconButton, IconButtonVariant, Kit, PaletteSeed, SegmentedControl,
     glyphs,
 };
-use yawl::desktop::{Panel, Session, Theme};
+use yawl::desktop::{Panel, Session, Theme, Workspace};
 
 pub(crate) use app::{App, Page, Stage};
 
@@ -103,7 +103,7 @@ fn kit(s: &App, system_dark: bool) -> Kit {
 }
 
 fn toolbar(s: &App, k: &Kit) -> Toolbar {
-    let name = s.project.as_deref().map_or("Yawl".into(), project_name);
+    let name = s.workspace.as_ref().map_or("Yawl".into(), workspace_name);
     let Stage::Session(session) = &s.stage else {
         return Toolbar::new().title(name);
     };
@@ -160,6 +160,20 @@ fn toolbar(s: &App, k: &Kit) -> Toolbar {
     if helpers > 0 && room {
         let label = counted(helpers, "subagent", "subagents");
         bar = bar.trailing(panel_button(label, Panel::Subagents, k));
+    }
+    if session.is_scratch() {
+        let folder = session.folder().to_path_buf();
+        bar = bar.trailing(
+            IconButton::new(&glyphs::FOLDER)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Show scratch folder")
+                .help("Show this chat's scratch folder")
+                .on_press(move |_: &mut App, tx: &mut Tx| {
+                    let _ = tx.reveal_path(&folder);
+                })
+                .build(k)
+                .key("show-scratch-folder"),
+        );
     }
     bar.trailing(
         IconButton::new(&glyphs::SEARCH)
@@ -307,9 +321,14 @@ fn panel(s: &App, k: &Kit) -> Option<El> {
     })
 }
 
-fn project_name(project: &Path) -> String {
-    let name = project.file_name().unwrap_or(project.as_os_str());
-    name.to_string_lossy().into_owned()
+fn workspace_name(workspace: &Workspace) -> String {
+    match workspace {
+        Workspace::Scratch(_) => "Scratch".into(),
+        Workspace::Project(project) => {
+            let name = project.file_name().unwrap_or(project.as_os_str());
+            name.to_string_lossy().into_owned()
+        }
+    }
 }
 
 /// A rounded box in the conversation column.
@@ -330,16 +349,17 @@ fn buttons(all: impl IntoIterator<Item = El>) -> El {
         .children(all)
 }
 
-/// The folder to work in: the one named on the command line, or the current
-/// one. The desktop starts apps in `/`, which leads to the last project.
-fn starting_project() -> Option<PathBuf> {
+/// The workspace to open: the project named on the command line, the current
+/// project, or the last workspace. Desktop apps often start in `/`.
+fn starting_workspace() -> Option<Workspace> {
     if let Some(path) = rune::extra_args().first() {
-        return Some(path.into());
+        return Some(Workspace::Project(path.into()));
     }
     let current = std::env::current_dir().ok();
     current
         .filter(|current| current != Path::new("/"))
-        .or_else(yawl::desktop::last_project)
+        .map(Workspace::Project)
+        .or_else(yawl::desktop::last_workspace)
 }
 
 /// Gives an app the desktop started the `PATH` a terminal would have.
@@ -369,7 +389,7 @@ fn main() {
     adopt_terminal_path();
     set_icon();
     rune::prewarm_gpu();
-    let project = starting_project();
+    let workspace = starting_workspace();
     let spec = AppSpec {
         min_size: Some((640.0, 420.0)),
         setup: Some(|s: &mut App, waker| s.start(waker)),
@@ -378,7 +398,7 @@ fn main() {
         ..AppSpec::new("Yawl", (1180.0, 780.0), || App::new(None), view)
     };
     rune::App::new(spec)
-        .init(move || App::new(project))
+        .init(move || App::new(workspace))
         .chrome(Chrome {
             full_size_content: true,
             traffic_lights: Some((16.0, 18.0)),

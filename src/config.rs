@@ -21,7 +21,9 @@ pub(crate) use storage::{
     ValueError, ValuePart, config_value_parts, read_json_object, resolve_config_value,
     write_json_object,
 };
-pub use types::{ModelConfig, OpenAiCompatibility, ProviderConfig, WebSearchProvider};
+pub use types::{
+    ModelConfig, OpenAiCompatibility, ProviderConfig, WebSearchProvider, WorkspaceKind,
+};
 pub(crate) use types::{
     REASONING_EFFORTS, StatusBarConfig, StatusBarFormat, StatusBarItemConfig, StatusBarKind,
     StatusBarStyle, StatusBarVisibility, Theme, UiColor,
@@ -132,6 +134,10 @@ pub struct Config {
     pub work_dir: PathBuf,
     /// `.yawl` in the working directory.
     pub project_dir: PathBuf,
+    /// Whether this is a user-selected project or a Yawl-managed scratch chat.
+    pub(crate) workspace: WorkspaceKind,
+    /// The shared parent of per-chat directories, when this is a scratch config.
+    pub(crate) scratch_root: Option<PathBuf>,
     /// True when `./.yawl/config.json` set a trust-gated field (provider
     /// endpoint, base URL, or credential) that has not been applied yet.
     pub(crate) project_config_restricted: bool,
@@ -211,8 +217,57 @@ impl Config {
         project_sessions(&self.home_dir, cwd)
     }
 
-    /// Session storage layout for the project that owns `cwd`.
+    pub(crate) fn workspace(&self) -> WorkspaceKind {
+        self.workspace
+    }
+
+    /// The parent of the per-chat directories in a scratch workspace.
+    pub(crate) fn scratch_root(&self) -> PathBuf {
+        self.scratch_root
+            .clone()
+            .unwrap_or_else(|| scratch_root(&self.home_dir))
+    }
+
+    /// Sets both the shared scratch root and the initial working directory.
+    pub(crate) fn set_scratch_root(&mut self, root: PathBuf) {
+        self.scratch_root =
+            Some(crate::paths::canonicalize(&root).unwrap_or_else(|_| root.clone()));
+        self.set_scratch_work_dir(root);
+    }
+
+    /// Points a scratch agent at the directory belonging to one session. Trust
+    /// belongs to a directory, so another one starts with what is remembered
+    /// for it, which is nothing for a new chat.
+    pub(crate) fn set_scratch_work_dir(&mut self, work_dir: PathBuf) {
+        self.workspace = WorkspaceKind::Scratch;
+        self.home_dir =
+            crate::paths::canonicalize(&self.home_dir).unwrap_or_else(|_| self.home_dir.clone());
+        let work_dir = crate::paths::canonicalize(&work_dir).unwrap_or(work_dir);
+        if work_dir == self.work_dir {
+            return;
+        }
+        self.project_dir = work_dir.join(".yawl");
+        self.work_dir = work_dir;
+        self.project_skills_trusted = matches!(
+            crate::trust::load(&self.home_dir, &self.trust_root()),
+            Ok(crate::trust::Decision::Trusted)
+        );
+    }
+
+    /// The directory a trust decision is about.
+    pub(crate) fn trust_root(&self) -> PathBuf {
+        crate::trust::root_in(self.workspace, &self.work_dir)
+    }
+
+    /// Session storage layout for the workspace that owns `cwd`.
     pub fn session_dirs(&self, cwd: &Path) -> SessionDirs {
+        if self.workspace == WorkspaceKind::Scratch {
+            let project = self.sessions_dir().join("scratch");
+            return SessionDirs {
+                search: vec![project.clone()],
+                project,
+            };
+        }
         let projects = self.sessions_dir().join("projects");
         let project = self.project_sessions_dir(cwd);
         let mut search = vec![project.clone()];
@@ -234,10 +289,19 @@ pub(crate) fn project_sessions(home_dir: &Path, cwd: &Path) -> PathBuf {
     home_dir.join("sessions/projects").join(project_key(cwd))
 }
 
+/// The parent of the scratch directories in `home_dir`. Every caller gets the
+/// same spelling of it, also when a link leads there, so that workspaces built
+/// from it compare equal.
+pub(crate) fn scratch_root(home_dir: &Path) -> PathBuf {
+    let home = crate::paths::canonicalize(home_dir).unwrap_or_else(|_| home_dir.to_path_buf());
+    let root = home.join("scratch");
+    crate::paths::canonicalize(&root).unwrap_or(root)
+}
+
 /// Session storage directories for one invocation.
 #[derive(Debug, Clone)]
 pub struct SessionDirs {
-    /// Sessions scoped to the current project.
+    /// Sessions scoped to the current workspace.
     pub project: PathBuf,
     /// Every project directory to search for an explicit session id. Session
     /// ids must be unique across these directories; search order is not a

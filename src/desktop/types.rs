@@ -1,5 +1,6 @@
 //! Everything the desktop app draws, as plain data safe to show as it is.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -263,15 +264,50 @@ pub struct Waiting {
     pub steers: bool,
 }
 
-/// A folder Yawl has worked in.
+/// A stable workspace identity in the window. Both variants carry their root
+/// path; scratch sessions additionally have a per-chat directory below Yawl's
+/// own scratch root.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Workspace {
+    Project(PathBuf),
+    Scratch(PathBuf),
+}
+
+impl Workspace {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Project(path) | Self::Scratch(path) => path,
+        }
+    }
+
+    pub fn is_scratch(&self) -> bool {
+        matches!(self, Self::Scratch(_))
+    }
+
+    /// The working directory belonging to one session in this workspace.
+    pub fn session_folder(&self, id: &str) -> PathBuf {
+        match self {
+            Self::Project(path) => path.clone(),
+            Self::Scratch(root) => root.join(id),
+        }
+    }
+}
+
+/// A project or scratch group in the sidebar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Project {
-    pub path: std::path::PathBuf,
+    pub workspace: Workspace,
     pub name: String,
-    /// The whole path, with `~` for the home folder.
+    /// The whole path, with `~` for the home folder, or a scratch description.
     pub folder: String,
     /// Most recently used first.
     pub sessions: Vec<Earlier>,
+}
+
+impl Project {
+    pub fn path(&self) -> &Path {
+        self.workspace.path()
+    }
 }
 
 /// A saved session.

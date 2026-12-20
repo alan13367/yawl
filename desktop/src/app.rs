@@ -9,6 +9,7 @@ use rune::{FileDialogOptions, Image, ImageCache, Key, KeyEvent, Pixels, TextEdit
 use rune_kit::shell::PaneState;
 use yawl::desktop::{
     self, GitAction, Menu, MenuAction, Opened, Panel, QrCode, Session, Setup, Trust, Untrusted,
+    Workspace,
 };
 
 use crate::git::Review;
@@ -22,7 +23,7 @@ const SETUP_POLL: Duration = Duration::from_millis(100);
 
 /// What the main pane shows.
 pub(crate) enum Stage {
-    /// The user has not picked a folder yet.
+    /// The user has not picked a project or started a scratch chat yet.
     Empty,
     /// Why the project could not be opened.
     Problem(String),
@@ -41,7 +42,7 @@ pub(crate) enum Page {
 
 pub(crate) struct App {
     pub(crate) page: Page,
-    pub(crate) project: Option<PathBuf>,
+    pub(crate) workspace: Option<Workspace>,
     pub(crate) stage: Stage,
     pub(crate) sidebar: PaneState,
     pub(crate) inspector: PaneState,
@@ -80,10 +81,10 @@ pub(crate) struct App {
 }
 
 impl App {
-    pub(crate) fn new(project: Option<PathBuf>) -> Self {
+    pub(crate) fn new(workspace: Option<Workspace>) -> Self {
         Self {
             page: Page::Chat,
-            project,
+            workspace,
             stage: Stage::Empty,
             sidebar: PaneState::new(250.0).range(180.0, 420.0),
             inspector: PaneState::new(440.0).range(300.0, 900.0).collapsed(),
@@ -120,16 +121,22 @@ impl App {
         self.open(None);
     }
 
-    /// Opens the project with a new session, ending the current one.
+    /// Opens the current workspace, or the saved session waiting to resume.
     pub(crate) fn open(&mut self, trust: Option<Trust>) {
         let draft = self.leave_session();
-        let (Some(project), Some(waker)) = (&self.project, &self.waker) else {
+        let (Some(workspace), Some(waker)) = (self.workspace.clone(), self.waker.clone()) else {
             return;
         };
-        self.stage = match desktop::open(project, trust, waker.clone()) {
+        let saved = self.projects.wanted.clone();
+        let opened = match saved.as_deref() {
+            Some(id) => desktop::resume_workspace(&workspace, id, trust, waker),
+            None => desktop::open_workspace(&workspace, trust, waker),
+        };
+        self.stage = match opened {
             Ok(Opened::Session(session)) => {
-                // Without the detours of the path the user gave.
-                self.project = Some(session.folder().to_path_buf());
+                // Canonicalize project paths and retain the stable scratch root.
+                self.workspace = Some(session.workspace());
+                self.projects.wanted = None;
                 return self.enter(session, draft);
             }
             Ok(Opened::Untrusted(project)) => Stage::Untrusted(project),
@@ -140,10 +147,10 @@ impl App {
         self.pull();
     }
 
-    /// Sets up a provider, for a project whose model cannot be used.
+    /// Sets up a provider for a workspace whose model cannot be used.
     pub(crate) fn set_up(&mut self) {
-        if let Some(project) = &self.project {
-            self.stage = match desktop::set_up(project) {
+        if let Some(workspace) = self.workspace.clone() {
+            self.stage = match desktop::set_up_workspace(&workspace) {
                 Ok(setup) => Stage::Setup(Box::new(setup)),
                 Err(error) => Stage::Problem(error.to_string()),
             };
@@ -325,6 +332,8 @@ impl App {
         }
         if key.is_command('o') {
             self.choose_project(tx);
+        } else if key.is_command('n') && key.mods.shift {
+            self.new_chat();
         } else if key.is_command('n') {
             self.new_session();
         } else if key.is_command('f') {
@@ -389,9 +398,13 @@ impl App {
 
     /// Names files the user picks in the draft.
     pub(crate) fn attach(&mut self, tx: &mut Tx) {
+        let directory = self
+            .session()
+            .map(|session| session.folder().to_path_buf())
+            .or_else(|| self.workspace.as_ref().map(|it| it.path().to_path_buf()));
         let options = FileDialogOptions {
             title: "Add files to the message".into(),
-            directory: self.project.clone(),
+            directory,
             ..FileDialogOptions::default()
         };
         tx.open_files(options, |s: &mut App, answer, tx| {

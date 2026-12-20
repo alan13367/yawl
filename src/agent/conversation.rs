@@ -149,6 +149,8 @@ pub(crate) struct Conversation {
     /// Catalog warnings already shown, so a broken manifest or skill is
     /// reported once instead of on every model step.
     reported_warnings: std::collections::HashSet<String>,
+    /// A scratch directory was missing when its saved chat was resumed.
+    workspace_warning: Option<String>,
     cancellation: CancellationToken,
     print_mode: bool,
     steers: SteerInbox,
@@ -210,6 +212,7 @@ impl Conversation {
             browser_page: Default::default(),
             catalog_cache: CatalogCache::default(),
             reported_warnings: Default::default(),
+            workspace_warning: None,
             cancellation: CancellationToken::default(),
             print_mode: false,
             steers: SteerInbox::default(),
@@ -282,9 +285,12 @@ impl Conversation {
         self.session.messages()
     }
 
-    /// A note about history the session log could not restore.
+    /// Notes about history or workspace files the session could not restore.
     pub(crate) fn session_warning(&self) -> Option<String> {
-        self.session.replay_warning()
+        let replay = self.session.replay_warning();
+        let warnings = [replay, self.workspace_warning.clone()];
+        let warnings: Vec<String> = warnings.into_iter().flatten().collect();
+        (!warnings.is_empty()).then(|| warnings.join("\n"))
     }
 
     pub(crate) fn context_tokens(&self) -> u64 {
@@ -463,16 +469,20 @@ impl Conversation {
         let _ = self.recover_history();
     }
 
+    /// Runs the same recovery as `/resume` when a front end opens a log directly.
+    pub(super) fn recover(&mut self, workspace_warning: Option<String>) -> Result<(), Error> {
+        self.workspace_warning = workspace_warning;
+        self.recover_history()
+    }
+
     /// Starts a fresh session (used by `/new` and `/clear`).
     pub fn reset(&mut self) -> Result<(), Error> {
         self.leave_session();
         let dirs = self.config.session_dirs(&self.config.work_dir);
         let old_id = self.session_id().to_string();
         let abandon_empty = !crate::session::has_message(&dirs.project, &old_id);
-        let mut session = Session::create(&dirs.project, &self.config.work_dir, &self.model)?;
-        if self.config.reasoning_effort != self.configured_reasoning_effort {
-            session.append_reasoning_effort(self.config.reasoning_effort.clone())?;
-        }
+        let (config, session) = self.fresh_session()?;
+        self.config = config;
         self.switch_session(session);
         self.context_tokens = 0;
         self.context_usage = None;
@@ -482,9 +492,26 @@ impl Conversation {
         let _ = self.steers.drain();
         Checkpoints::remove(&self.config.home_dir, &old_id);
         if abandon_empty {
-            let _ = Session::delete(&dirs.project, &old_id);
+            let _ = remove_session(&self.config, &old_id);
         }
+        self.workspace_warning = None;
         Ok(())
+    }
+
+    /// A new log with the config that goes with it. The current config stays
+    /// as it is, so a failure leaves this session in its own folder.
+    fn fresh_session(&self) -> Result<(Config, Session), Error> {
+        let mut config = self.config.clone();
+        let mut session = crate::session::create_for_config(&mut config, &self.model)?;
+        if config.reasoning_effort != self.configured_reasoning_effort
+            && let Err(error) = session.append_reasoning_effort(config.reasoning_effort.clone())
+        {
+            let id = session.id.clone();
+            drop(session);
+            let _ = remove_session(&config, &id);
+            return Err(error);
+        }
+        Ok((config, session))
     }
 
     /// Stops the current session's subagents and background processes, then
@@ -497,18 +524,11 @@ impl Conversation {
 
     /// Deletes a saved session. If it is the active session, starts a fresh one.
     pub fn delete_session(&mut self, id: &str) -> Result<(), Error> {
-        let dirs = self.config.session_dirs(&self.config.work_dir);
         if self.session_id() == id {
-            let deleted_id = id.to_string();
-            self.reset()?;
             // `reset` only removes an abandoned empty log; always unlink here.
-            Session::delete(&dirs.project, &deleted_id)?;
-            Checkpoints::remove(&self.config.home_dir, &deleted_id);
-        } else {
-            Session::delete(&dirs.project, id)?;
-            Checkpoints::remove(&self.config.home_dir, id);
+            self.reset()?;
         }
-        Ok(())
+        remove_session(&self.config, id)
     }
 
     /// Removes the current session log when it never received a turn.
@@ -518,20 +538,25 @@ impl Conversation {
         if !self.messages().is_empty() || crate::session::has_message(&dirs.project, &id) {
             return Ok(false);
         }
-        Session::delete(&dirs.project, &id)?;
-        Checkpoints::remove(&self.config.home_dir, &id);
+        remove_session(&self.config, &id)?;
         Ok(true)
     }
 
     /// Replaces the conversation with a saved session (used by `/resume`).
     pub fn load_session(&mut self, id: &str) -> Result<(), Error> {
-        let dirs = self.config.session_dirs(&self.config.work_dir);
-        let session = Session::open_searching(&dirs.search, id)?;
         self.leave_session();
+        let dirs = self.config.session_dirs(&self.config.work_dir);
+        let old_id = self.session_id().to_string();
+        let abandon_empty = old_id != id && !crate::session::has_message(&dirs.project, &old_id);
+        let (session, warning) = crate::session::open_for_config(&mut self.config, id)?;
+        self.workspace_warning = warning;
         // Continue with the model the session last used, unless its provider is
         // gone from the config.
         let model = session.resumed_model(&self.config, &self.model);
         self.switch_session(session);
+        if abandon_empty {
+            let _ = remove_session(&self.config, &old_id);
+        }
         self.model = model;
         self.config.reasoning_effort = match self.session.recorded_reasoning() {
             Some(effort) => effort,
@@ -756,6 +781,17 @@ impl ChangedSettings {
                 .any(|change| matches!(change, ConfigChange::ReasoningEffort { .. })),
         }
     }
+}
+
+/// Removes a session's log and checkpoints, and its scratch folder if that
+/// holds no files.
+fn remove_session(config: &Config, id: &str) -> Result<(), Error> {
+    Session::delete(&config.session_dirs(&config.work_dir).project, id)?;
+    Checkpoints::remove(&config.home_dir, id);
+    if config.workspace() == crate::config::WorkspaceKind::Scratch {
+        Session::remove_empty_scratch(&config.scratch_root(), id);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ pub(super) fn resolve(
         config.set_project_skills_trusted(true);
         return apply_trusted_project_config(config);
     }
-    let root = crate::trust::project_root(&config.work_dir);
+    let root = config.trust_root();
     match crate::trust::load(&config.home_dir, &root)? {
         crate::trust::Decision::Trusted => {
             config.set_project_skills_trusted(true);
@@ -52,7 +52,7 @@ pub(super) fn apply_answer(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let trusted = answer != TrustAnswer::Deny;
     if answer != TrustAnswer::Session {
-        let root = crate::trust::project_root(&config.work_dir);
+        let root = config.trust_root();
         crate::trust::store(&config.home_dir, &root, trusted)?;
     }
     config.set_project_skills_trusted(trusted);
@@ -69,7 +69,7 @@ pub(super) fn resolve_quietly(
     config: &mut Config,
     trust_override: bool,
 ) -> Result<Vec<&'static str>, Box<dyn std::error::Error>> {
-    let root = crate::trust::project_root(&config.work_dir);
+    let root = config.trust_root();
     let undecided = !trust_override
         && crate::trust::load(&config.home_dir, &root)? == crate::trust::Decision::Unknown;
     let pending = if undecided {

@@ -1,4 +1,4 @@
-//! The projects in the sidebar with their sessions, and moving between them.
+//! The workspaces in the sidebar with their sessions, and moving between them.
 //! A session that is at work goes on in the background while another is open.
 
 use std::collections::HashSet;
@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rune::{PointerPress, Tx, Waker};
-use yawl::desktop::{self, Earlier, GitAction, Project, Session};
+use yawl::desktop::{self, Earlier, GitAction, Project, Session, Workspace};
 
 use crate::app::{focused, ring};
 use crate::{App, Page, Stage};
 
-/// How many sessions of a project show until the user asks for all.
+/// How many sessions of a workspace show until the user asks for all.
 const SHOWN: usize = 5;
 /// How often to look for a session the list lacks, in milliseconds.
 const LOOK_AGAIN: u128 = 250;
@@ -23,36 +23,47 @@ const NOTICE: Duration = Duration::from_secs(8);
 pub(crate) struct Projects {
     pub(crate) list: Vec<Project>,
     collapsed: HashSet<PathBuf>,
-    /// The projects that show all their sessions.
+    /// The workspaces that show all their sessions.
     unfolded: HashSet<PathBuf>,
     rows: Vec<Row>,
     background: Vec<Background>,
-    /// A session to open once its project is.
-    wanted: Option<String>,
+    /// A session to open once its workspace is ready.
+    pub(crate) wanted: Option<String>,
     reading: Reading,
     /// What [`App::follow_projects`] last read the list for.
     read_for: (String, bool, u128),
     /// The session whose line asks whether to delete it.
-    deleting: Option<String>,
-    /// The project whose menu is open, and where it was asked for.
-    pub(crate) menu: Option<(PathBuf, PointerPress)>,
+    deleting: Option<Deletion>,
+    /// The workspace whose menu is open, and where it was asked for.
+    pub(crate) menu: Option<(Workspace, PointerPress)>,
+    /// A scratch session's context menu.
+    pub(crate) session_menu: Option<(Workspace, String, PointerPress)>,
     pub(crate) notice: Option<Notice>,
+}
+
+/// A deletion confirmation. Scratch files are only removed when `files` is set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Deletion {
+    pub(crate) id: String,
+    pub(crate) files: bool,
 }
 
 /// What just happened to the list, with a way back where there is one.
 pub(crate) struct Notice {
     pub(crate) text: String,
+    /// Something did not work.
+    pub(crate) failed: bool,
     pub(crate) removal: Option<Removal>,
     /// `None` while the pointer is on it.
     until: Option<Instant>,
 }
 
-/// A project that was taken out of the list.
+/// A workspace that was taken out of the list.
 pub(crate) struct Removal {
     place: usize,
     project: Project,
     /// The session that was open, if it has a log, and what was being written
-    /// in it. `None` when another project was open.
+    /// in it. `None` when another workspace was open.
     open: Option<(Option<String>, String)>,
 }
 
@@ -76,7 +87,7 @@ pub(crate) enum Line<'a> {
     Project {
         project: &'a Project,
         collapsed: bool,
-        /// What a session hidden in a closed project is doing.
+        /// What a session hidden in a closed workspace is doing.
         mark: Option<Mark>,
         /// Its menu is open.
         chosen: bool,
@@ -86,8 +97,8 @@ pub(crate) enum Line<'a> {
         session: &'a Earlier,
         open: bool,
         mark: Option<Mark>,
-        /// It asks whether to delete the session.
-        deleting: bool,
+        /// It asks whether to delete the session, and possibly its files.
+        deleting: Option<Deletion>,
     },
     /// Shows all sessions, or the latest ones again.
     Fold { project: &'a Project, all: bool },
@@ -131,16 +142,16 @@ impl Projects {
         self.read(None, waker);
     }
 
-    fn read(&mut self, open: Option<&Path>, waker: &Waker) {
+    fn read(&mut self, open: Option<&Workspace>, waker: &Waker) {
         if self.reading.busy {
             self.reading.again = true;
             return;
         }
         self.reading.busy = true;
         let (found, waker) = (Arc::clone(&self.reading.found), waker.clone());
-        let open = open.map(Path::to_path_buf);
+        let open = open.cloned();
         std::thread::spawn(move || {
-            let projects = desktop::projects(open.as_deref());
+            let projects = desktop::workspaces(open.as_ref());
             *found.lock().unwrap_or_else(PoisonError::into_inner) = Some(projects);
             waker();
         });
@@ -151,12 +162,12 @@ impl Projects {
         self.rows.clear();
         for (index, project) in self.list.iter().enumerate() {
             self.rows.push(Row::Project(index));
-            if self.collapsed.contains(&project.path) {
+            if self.collapsed.contains(project.path()) {
                 continue;
             }
             // A line that says one more is there could as well be that one.
             let folds = project.sessions.len() > SHOWN + 1;
-            let all = !folds || self.unfolded.contains(&project.path);
+            let all = !folds || self.unfolded.contains(project.path());
             for (number, session) in project.sessions.iter().enumerate() {
                 let live = || {
                     open == Some(&session.id)
@@ -182,10 +193,27 @@ impl Projects {
     fn note(&mut self, text: String, removal: Option<Removal>, tx: &mut Tx) {
         self.notice = Some(Notice {
             text,
+            failed: false,
             removal,
             until: Some(Instant::now() + NOTICE),
         });
         tx.wake_after(NOTICE);
+    }
+
+    fn note_failure(&mut self, text: String, tx: &mut Tx) {
+        self.note(text, None, tx);
+        if let Some(notice) = &mut self.notice {
+            notice.failed = true;
+        }
+    }
+
+    /// Says where the files of a deleted scratch chat are, if it left any.
+    fn note_kept_files(&mut self, workspace: &Workspace, id: &str, tx: &mut Tx) {
+        let folder = workspace.session_folder(id);
+        if workspace.is_scratch() && folder.is_dir() {
+            let text = format!("Chat deleted. Its files were kept in {}", folder.display());
+            self.note(text, None, tx);
+        }
     }
 
     /// Takes the notice away when its time is over. Returns whether it did,
@@ -223,13 +251,13 @@ impl App {
         Some(match *projects.rows.get(index)? {
             Row::Project(place) => {
                 let project = projects.list.get(place)?;
-                let collapsed = projects.collapsed.contains(&project.path);
+                let collapsed = projects.collapsed.contains(project.path());
                 let marks = project.sessions.iter().filter_map(|it| mark(&it.id));
                 Line::Project {
                     project,
                     collapsed,
                     mark: marks.max().filter(|_| collapsed),
-                    chosen: matches!(&projects.menu, Some((path, _)) if *path == project.path),
+                    chosen: matches!(&projects.menu, Some((open, _)) if open == &project.workspace),
                 }
             }
             Row::Session(place, number) => {
@@ -240,14 +268,17 @@ impl App {
                     session,
                     open: is_open(&session.id),
                     mark: mark(&session.id),
-                    deleting: projects.deleting.as_ref() == Some(&session.id),
+                    deleting: projects
+                        .deleting
+                        .clone()
+                        .filter(|deleting| deleting.id == session.id),
                 }
             }
             Row::Fold(place) => {
                 let project = projects.list.get(place)?;
                 Line::Fold {
                     project,
-                    all: projects.unfolded.contains(&project.path),
+                    all: projects.unfolded.contains(project.path()),
                 }
             }
         })
@@ -283,7 +314,7 @@ impl App {
 
     fn read_projects(&mut self) {
         if let Some(waker) = &self.waker {
-            self.projects.read(self.project.as_deref(), waker);
+            self.projects.read(self.workspace.as_ref(), waker);
         }
     }
 
@@ -373,30 +404,40 @@ impl App {
         String::new()
     }
 
-    /// Whether the open session is in `project` and has nothing to stop.
-    fn is_free_in(&self, project: &Path) -> bool {
+    /// Whether the open session is in `workspace` and has nothing to stop.
+    fn is_free_in(&self, workspace: &Workspace) -> bool {
         matches!(&self.stage, Stage::Session(session)
-            if session.folder() == project && !session.is_working())
+            if session.workspace() == *workspace && !session.is_working())
     }
 
-    /// Starts a new session in `project`.
-    pub(crate) fn start_in(&mut self, project: &Path) {
-        if self.is_free_in(project) {
+    /// Starts a new session in `workspace`.
+    pub(crate) fn start_in(&mut self, workspace: &Workspace) {
+        if self.is_free_in(workspace) {
             self.page = Page::Chat;
             self.command("/new");
         } else {
-            self.open_project(project.to_path_buf());
+            self.open_workspace(workspace.clone());
         }
     }
 
     pub(crate) fn new_session(&mut self) {
-        if let Some(project) = self.project.clone() {
-            self.start_in(&project);
+        if let Some(workspace) = self.workspace.clone() {
+            self.start_in(&workspace);
         }
     }
 
-    /// Opens a session of any project.
-    pub(crate) fn go_to(&mut self, project: &Path, id: &str) {
+    /// Starts a scratch chat, whether or not a project is currently open.
+    pub(crate) fn new_chat(&mut self) {
+        let Some(workspace) = desktop::scratch_workspace() else {
+            self.leave_session();
+            self.stage = Stage::Problem("cannot find the home directory".into());
+            return;
+        };
+        self.open_workspace(workspace);
+    }
+
+    /// Opens a session of any workspace.
+    pub(crate) fn go_to(&mut self, workspace: &Workspace, id: &str) {
         if self.session().is_some_and(|open| open.id() == id) {
             self.show_page(Page::Chat);
             return;
@@ -405,25 +446,25 @@ impl App {
         if let Some(place) = background.position(|it| it.session.id() == id) {
             let session = self.projects.background.remove(place).session;
             let draft = self.leave_session();
-            self.project = Some(session.folder().to_path_buf());
+            self.workspace = Some(session.workspace());
             self.enter(session, draft);
-        } else if self.is_free_in(project) {
+        } else if self.is_free_in(workspace) && !workspace.is_scratch() {
+            // Each scratch chat has its own folder, so opening one may have to
+            // ask about trust first.
             self.page = Page::Chat;
             if let Some(session) = self.session() {
                 session.resume(id);
             }
         } else {
             self.projects.wanted = Some(id.to_string());
-            self.project = Some(project.to_path_buf());
+            self.workspace = Some(workspace.clone());
             self.open(None);
         }
     }
 
     /// Shows `session`, with what was being written before it.
     pub(crate) fn enter(&mut self, mut session: Box<Session>, draft: String) {
-        if let Some(id) = self.projects.wanted.take() {
-            session.resume(&id);
-        }
+        self.projects.wanted = None;
         let (own, _) = session.draft();
         self.draft = focused(if own.is_empty() { draft } else { own });
         session.set_draft(&self.draft.text, self.draft.focus);
@@ -433,12 +474,16 @@ impl App {
 
     /// Opens a project the user picked, with a new session.
     pub(crate) fn open_project(&mut self, project: PathBuf) {
+        self.open_workspace(Workspace::Project(project));
+    }
+
+    pub(crate) fn open_workspace(&mut self, workspace: Workspace) {
         self.projects.wanted = None;
-        self.project = Some(project);
+        self.workspace = Some(workspace);
         self.open(None);
     }
 
-    /// Opens the project again, with what was being written in it.
+    /// Opens the workspace again, with what was being written in it.
     fn reopen(&mut self, draft: &str) {
         self.open(None);
         if !draft.is_empty()
@@ -451,8 +496,23 @@ impl App {
 
     /// Asks about deleting a session in its own line, or stops asking.
     pub(crate) fn ask_to_delete(&mut self, id: &str) {
+        self.ask_deletion(Deletion {
+            id: id.to_string(),
+            files: false,
+        });
+    }
+
+    /// Asks before deleting a scratch chat together with its files.
+    pub(crate) fn ask_to_delete_files(&mut self, id: &str) {
+        self.ask_deletion(Deletion {
+            id: id.to_string(),
+            files: true,
+        });
+    }
+
+    fn ask_deletion(&mut self, deletion: Deletion) {
         let asked = self.projects.deleting.take();
-        self.projects.deleting = (asked.as_deref() != Some(id)).then(|| id.to_string());
+        self.projects.deleting = (asked.as_ref() != Some(&deletion)).then_some(deletion);
     }
 
     /// Keeps the session that was asked about. Returns whether one was.
@@ -460,29 +520,53 @@ impl App {
         self.projects.deleting.take().is_some()
     }
 
-    /// Deletes a session, which ends what it was doing.
-    pub(crate) fn delete_session(&mut self, project: &Path, id: &str, tx: &mut Tx) {
+    /// Deletes a session log, which ends what it was doing but keeps scratch files.
+    pub(crate) fn delete_session(&mut self, workspace: &Workspace, id: &str, tx: &mut Tx) {
+        self.delete(workspace, id, false, tx);
+    }
+
+    /// Deletes a scratch session log and, explicitly, its files too.
+    pub(crate) fn delete_session_and_files(
+        &mut self,
+        workspace: &Workspace,
+        id: &str,
+        tx: &mut Tx,
+    ) {
+        self.delete(workspace, id, true, tx);
+    }
+
+    fn delete(&mut self, workspace: &Workspace, id: &str, files: bool, tx: &mut Tx) {
         self.projects.deleting = None;
+        self.projects.session_menu = None;
         let mut reopen = None;
         if let Some(open) = self.session().filter(|open| open.id() == id) {
-            if open.is_working() {
+            if files || open.is_working() {
                 reopen = Some(open.draft().0);
                 self.leave_session();
             } else {
                 open.delete();
                 if open.id() != id {
                     self.forget_session(id);
+                    self.projects.note_kept_files(workspace, id, tx);
                 }
                 return self.pull();
             }
         }
         // Dropping it ends its work, so nothing writes its log any more.
         self.projects.background.retain(|it| it.session.id() != id);
-        match desktop::delete_session(project, id) {
-            Ok(()) => self.forget_session(id),
+        match desktop::delete_session(workspace, id, files) {
+            Ok(()) => {
+                self.forget_session(id);
+                if files {
+                    let text = "Chat and scratch files deleted".to_string();
+                    self.projects.note(text, None, tx);
+                } else {
+                    self.projects.note_kept_files(workspace, id, tx);
+                }
+            }
             Err(error) => {
                 let text = format!("Could not delete the session: {error}");
-                self.projects.note(text, None, tx);
+                self.projects.note_failure(text, tx);
             }
         }
         self.read_projects();
@@ -499,36 +583,37 @@ impl App {
         self.arrange_projects();
     }
 
-    /// Whether a session of `project` would be stopped by leaving it.
-    pub(crate) fn is_at_work(&self, project: &Path) -> bool {
+    /// Whether a session of `workspace` would be stopped by leaving it.
+    pub(crate) fn is_at_work(&self, workspace: &Workspace) -> bool {
         let open = match &self.stage {
             Stage::Session(session) => Some(session),
             _ => None,
         };
         let background = self.projects.background.iter().map(|it| &it.session);
         let mut sessions = background.chain(open);
-        sessions.any(|it| it.folder() == project && it.is_working())
+        sessions.any(|it| it.workspace() == *workspace && it.is_working())
     }
 
-    /// Takes a project out of the list. Its sessions stay on disk, and opening
-    /// the project brings it back.
-    pub(crate) fn remove_project(&mut self, project: &Path, tx: &mut Tx) {
+    /// Takes a workspace out of the list. Its sessions stay on disk, and opening
+    /// the workspace brings it back.
+    pub(crate) fn remove_workspace(&mut self, workspace: &Workspace, tx: &mut Tx) {
         let mut list = self.projects.list.iter();
-        let Some(place) = list.position(|it| it.path == project) else {
+        let Some(place) = list.position(|it| &it.workspace == workspace) else {
             return;
         };
-        if self.is_at_work(project) {
+        if self.is_at_work(workspace) {
             return;
         }
-        desktop::hide_project(project);
+        desktop::hide_project(workspace.path());
         let project = self.projects.list.remove(place);
+        let open_workspace = project.workspace.clone();
         let background = &mut self.projects.background;
-        background.retain(|it| it.session.folder() != project.path);
-        let open = (self.project.as_ref() == Some(&project.path)).then(|| {
+        background.retain(|it| it.session.workspace() != open_workspace);
+        let open = (self.workspace.as_ref() == Some(&open_workspace)).then(|| {
             let id = self.session().map(|open| open.id().to_string());
             let id = id.filter(|id| project.sessions.iter().any(|it| it.id == *id));
             let draft = self.leave_session();
-            self.project = None;
+            self.workspace = None;
             self.draft = focused(String::new());
             (id, draft)
         });
@@ -548,20 +633,25 @@ impl App {
         let Some(removal) = notice.and_then(|it| it.removal) else {
             return;
         };
-        let path = removal.project.path.clone();
-        desktop::show_project(&path);
-        tx.scroll_into_view(format!("project-{}", removal.project.folder));
+        let Removal {
+            place,
+            project,
+            open,
+        } = removal;
+        let workspace = project.workspace.clone();
+        desktop::show_project(workspace.path());
+        tx.scroll_into_view(format!("project-{}", project.folder));
         let list = &mut self.projects.list;
-        if !list.iter().any(|it| it.path == path) {
-            list.insert(removal.place.min(list.len()), removal.project);
+        if !list.iter().any(|it| it.workspace == workspace) {
+            list.insert(place.min(list.len()), project);
         }
         self.arrange_projects();
-        // Unless the user went on with another project.
-        if let Some((id, draft)) = removal.open
-            && self.project.is_none()
+        // Unless the user went on with another workspace.
+        if let Some((id, draft)) = open
+            && self.workspace.is_none()
         {
             self.projects.wanted = id;
-            self.project = Some(path);
+            self.workspace = Some(workspace);
             self.reopen(&draft);
         }
         self.read_projects();
@@ -590,5 +680,39 @@ impl App {
 fn toggle(set: &mut HashSet<PathBuf>, project: &Path) {
     if !set.remove(project) {
         set.insert(project.to_path_buf());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime};
+
+    use super::*;
+
+    #[test]
+    fn a_long_title_does_not_widen_the_sidebar() {
+        let mut app = App::new(None);
+        let session = |id: &str, title: &str| Earlier {
+            id: id.into(),
+            title: title.into(),
+            age: "now".into(),
+        };
+        app.projects.list = vec![Project {
+            workspace: Workspace::Scratch("/scratch".into()),
+            name: "Scratch".into(),
+            folder: String::new(),
+            sessions: vec![
+                session("long", &"a title that goes on ".repeat(9)),
+                session("short", "brief"),
+            ],
+        }];
+        app.arrange_projects();
+        let mut window = Runtime::new(app, crate::view, (1180.0, 780.0), Env::new(true, 1.0));
+        window.frame(0.0);
+        // The pane is 250 wide, and a line has the same margin on both sides.
+        for line in ["session-long", "session-short"] {
+            let (middle, _) = window.find(line).expect("the session's line");
+            assert!((middle - 125.0).abs() < 1.0, "{line} is around {middle}");
+        }
     }
 }

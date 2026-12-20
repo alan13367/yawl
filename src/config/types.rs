@@ -8,6 +8,16 @@ use unicode_width::UnicodeWidthStr;
 use super::OPENAI_COMPLETIONS_API;
 use super::schema::ProviderFile;
 
+/// The kind of workspace an agent runs in. Scratch workspaces have a real
+/// working directory, but their sessions and files are managed by Yawl rather
+/// than belonging to a user-selected project.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorkspaceKind {
+    #[default]
+    Project,
+    Scratch,
+}
+
 /// Ordered status-bar layout persisted in `config.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

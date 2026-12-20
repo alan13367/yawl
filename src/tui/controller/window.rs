@@ -8,14 +8,13 @@ use std::time::{Duration, Instant};
 
 use crate::agent::{Agent, PlanPhase};
 use crate::chat::{DiffLine, Entry as Shown, Submission, Wake};
-use crate::config::{Config, Theme as ThemeSetting, UiColor};
+use crate::config::{Config, Theme as ThemeSetting, UiColor, WorkspaceKind};
 use crate::desktop::{
     Choice, Completion, DraftKey, Entry, Git, GitAction, GitSetup, Line, Menu, MenuAction, Panel,
     Pick, Process, Question, Remote, Setting, SettingChange, Step, Subagent, SubagentLog, Theme,
-    Tone, Tool, ToolStatus, Waiting, Welcome,
+    Tone, Tool, ToolStatus, Waiting, Welcome, Workspace,
 };
 use crate::error::Error;
-use crate::session::Session as SessionLog;
 use crate::subagent::{RunOrigin, SubagentSnapshot, SubagentStatus, SubagentTranscriptItem};
 use crate::text::{Tabs, sanitize_block, sanitize_line};
 
@@ -58,12 +57,38 @@ pub struct Session {
 }
 
 impl Session {
-    pub(crate) fn start(config: Config, wake: Wake) -> Result<Self, Box<dyn std::error::Error>> {
+    pub(crate) fn start(
+        mut config: Config,
+        wake: Wake,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let model = config.model.clone().ok_or("No model is configured yet.")?;
         crate::app::ensure_resolvable(&config, &model)?;
-        let dirs = config.session_dirs(&config.work_dir);
-        let log = SessionLog::create(&dirs.project, &config.work_dir, &model)?;
+        let log = crate::session::create_for_config(&mut config, &model)?;
         let agent = Agent::new(config, model, log);
+        Ok(Self::from_agent(agent, wake))
+    }
+
+    /// Opens an existing log directly, so a scratch chat resumes in its own
+    /// directory rather than in the directory of a newly created chat.
+    pub(crate) fn resume_saved(
+        mut config: Config,
+        id: &str,
+        wake: Wake,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let fallback = config.model.clone().ok_or("No model is configured yet.")?;
+        let (log, warning) = crate::session::open_for_config(&mut config, id)?;
+        let model = log.resumed_model(&config, &fallback);
+        crate::app::ensure_resolvable(&config, &model)?;
+        let agent = Agent::resume(config, model, log, warning)?;
+        let warning = agent.session_warning();
+        let mut session = Self::from_agent(agent, wake);
+        if let Some(warning) = warning {
+            session.notice(warning);
+        }
+        Ok(session)
+    }
+
+    fn from_agent(agent: Agent, wake: Wake) -> Self {
         agent.enable_interactive_questions();
         theme::init(agent.config().theme, None);
         let terminal = Terminal::windowed();
@@ -89,7 +114,7 @@ impl Session {
             closed: false,
         };
         session.settle();
-        Ok(session)
+        session
     }
 
     /// Applies what happened since the last call and starts work that was
@@ -697,9 +722,24 @@ impl Session {
 
     // Sessions.
 
-    /// The folder the session works in.
+    /// The folder the session works in. For scratch chats this is the
+    /// per-session directory, not the shared scratch root.
     pub fn folder(&self) -> &Path {
         &self.controller.state.work_dir
+    }
+
+    /// The stable identity used by the window to group and reopen this session.
+    pub fn workspace(&self) -> Workspace {
+        if let Some(config) = self.config()
+            && config.workspace() == WorkspaceKind::Scratch
+        {
+            return Workspace::Scratch(config.scratch_root());
+        }
+        Workspace::Project(self.folder().to_path_buf())
+    }
+
+    pub fn is_scratch(&self) -> bool {
+        matches!(self.workspace(), Workspace::Scratch(_))
     }
 
     /// Whether ending the session would stop something: a turn, a subagent, a
@@ -712,7 +752,7 @@ impl Session {
             || self.remote().is_some()
     }
 
-    /// Opens another session of the project, which then shows for itself that
+    /// Opens another session of the workspace, which then shows for itself that
     /// it is open.
     pub fn resume(&mut self, id: &str) {
         self.command(&format!("/resume {id}"));

@@ -30,6 +30,19 @@ impl Agent {
         }
     }
 
+    /// Opens a saved log directly and performs the same recovery as `/resume`.
+    /// `warning` is about its folder, and joins [`Self::session_warning`].
+    pub(crate) fn resume(
+        config: Config,
+        model: String,
+        session: Session,
+        warning: Option<String>,
+    ) -> Result<Self, Error> {
+        let mut agent = Self::new(config, model, session);
+        agent.conversation.recover(warning)?;
+        Ok(agent)
+    }
+
     pub fn context_window(&self) -> u64 {
         self.conversation.context_window()
     }

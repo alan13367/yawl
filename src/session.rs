@@ -1,6 +1,7 @@
-//! Append-only JSONL session persistence, one `<id>.jsonl` file per session
-//! in a caller-chosen directory. The config facade resolves the per-project
-//! layout under `~/.yawl/sessions/`; this module stays layout-agnostic.
+//! Append-only JSONL session persistence, one `<id>.jsonl` file per session.
+//! The config facade resolves project and scratch layouts under
+//! `~/.yawl/sessions/`; helpers here also allocate and reopen per-chat scratch
+//! directories when the config calls for them.
 //!
 //! The file keeps the full original history forever; compaction is recorded
 //! as an event and applied at replay time. A session owns the history it
@@ -210,35 +211,136 @@ pub(crate) struct Session {
     fail_after_appends: Option<usize>,
 }
 
+/// Creates the log belonging to `config`, allocating a per-chat directory as
+/// well when the config describes a scratch workspace.
+pub(crate) fn create_for_config(config: &mut Config, model: &str) -> Result<Session, Error> {
+    let dirs = config.session_dirs(&config.work_dir);
+    if config.workspace() == crate::config::WorkspaceKind::Scratch {
+        let root = config.scratch_root();
+        let (session, cwd) = Session::create_scratch(&dirs.project, &root, model)?;
+        config.set_scratch_work_dir(cwd);
+        return Ok(session);
+    }
+    Session::create(&dirs.project, &config.work_dir, model)
+}
+
+/// Points a scratch config at the directory of one chat, which need not exist.
+pub(crate) fn enter_scratch(config: &mut Config, id: &str) -> Result<(), Error> {
+    validate_id(id)?;
+    config.set_scratch_work_dir(config.scratch_root().join(id));
+    Ok(())
+}
+
+/// Opens a saved session and points a scratch config at that session's directory.
+/// Comes with a warning when that directory was missing and had to be recreated.
+pub(crate) fn open_for_config(
+    config: &mut Config,
+    id: &str,
+) -> Result<(Session, Option<String>), Error> {
+    let dirs = config.session_dirs(&config.work_dir);
+    let session = Session::open_searching(&dirs.search, id)?;
+    if config.workspace() != crate::config::WorkspaceKind::Scratch {
+        return Ok((session, None));
+    }
+    let cwd = config.scratch_root().join(&session.id);
+    let warning = (!cwd.is_dir()).then(|| {
+        format!(
+            "The scratch folder for session {id} was missing, so Yawl created an empty one. Its previous files could not be restored."
+        )
+    });
+    fs::create_dir_all(&cwd)?;
+    config.set_scratch_work_dir(cwd);
+    Ok((session, warning))
+}
+
+fn session_id_base() -> (String, u64) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let id = format!(
+        "{}-{:04x}",
+        format_timestamp(now.as_secs()),
+        std::process::id() & 0xffff
+    );
+    (id, now.as_secs())
+}
+
+fn suffixed_id(base: &str, suffix: u32) -> String {
+    if suffix == 0 {
+        base.to_string()
+    } else {
+        format!("{base}-{suffix}")
+    }
+}
+
 impl Session {
     /// Creates a new session with a timestamp-derived id, recording the
     /// working directory and model in the header event.
     pub(crate) fn create(dir: &Path, cwd: &Path, model: &str) -> Result<Session, Error> {
         fs::create_dir_all(dir)?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let base_id = format!(
-            "{}-{:04x}",
-            format_timestamp(now.as_secs()),
-            std::process::id() & 0xffff
-        );
+        let (base_id, created_unix) = session_id_base();
         let (id, file) = (0u32..)
             .find_map(|suffix| {
-                let id = if suffix == 0 {
-                    base_id.clone()
-                } else {
-                    format!("{base_id}-{suffix}")
-                };
+                let id = suffixed_id(&base_id, suffix);
                 let path = dir.join(format!("{id}.jsonl"));
                 match OpenOptions::new().create_new(true).append(true).open(path) {
                     Ok(file) => Some(Ok((id, file))),
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
-                    Err(e) => Some(Err(e)),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    Err(error) => Some(Err(error)),
                 }
             })
             .transpose()?
-            .ok_or_else(|| std::io::Error::other("could not allocate a session id"))?;
+            .ok_or_else(|| Error::Io(std::io::Error::other("could not allocate a session id")))?;
+        Self::from_file(dir, id, file, cwd, model, created_unix)
+    }
+
+    /// Creates a session and its per-chat scratch directory under one id.
+    fn create_scratch(dir: &Path, root: &Path, model: &str) -> Result<(Session, PathBuf), Error> {
+        fs::create_dir_all(dir)?;
+        fs::create_dir_all(root)?;
+        let (base_id, created_unix) = session_id_base();
+        for suffix in 0u32.. {
+            let id = suffixed_id(&base_id, suffix);
+            let cwd = root.join(&id);
+            match fs::create_dir(&cwd) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
+            let path = dir.join(format!("{id}.jsonl"));
+            let file = match OpenOptions::new().create_new(true).append(true).open(path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let _ = fs::remove_dir(&cwd);
+                    continue;
+                }
+                Err(error) => {
+                    let _ = fs::remove_dir_all(&cwd);
+                    return Err(error.into());
+                }
+            };
+            match Self::from_file(dir, id.clone(), file, &cwd, model, created_unix) {
+                Ok(session) => return Ok((session, cwd)),
+                Err(error) => {
+                    let _ = fs::remove_file(dir.join(format!("{id}.jsonl")));
+                    let _ = fs::remove_dir_all(&cwd);
+                    return Err(error);
+                }
+            }
+        }
+        Err(Error::Io(std::io::Error::other(
+            "could not allocate a session id",
+        )))
+    }
+
+    fn from_file(
+        dir: &Path,
+        id: String,
+        file: File,
+        cwd: &Path,
+        model: &str,
+        created_unix: u64,
+    ) -> Result<Session, Error> {
         let mut session = Session {
             id: id.clone(),
             storage: Some(Storage {
@@ -253,7 +355,7 @@ impl Session {
         };
         session.record(SessionEvent::Meta {
             id,
-            created_unix: now.as_secs(),
+            created_unix,
             cwd: cwd.to_string_lossy().into_owned(),
             model: model.to_string(),
         })?;
@@ -591,6 +693,26 @@ impl Session {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(Error::Io(error)),
         }
+    }
+
+    /// Removes a scratch directory and everything in it. Session deletion does
+    /// not call this implicitly; losing files requires a separate explicit action.
+    pub(crate) fn delete_scratch(root: &Path, id: &str) -> Result<(), Error> {
+        validate_id(id)?;
+        match fs::remove_dir_all(root.join(id)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Best-effort cleanup for a chat that left no files. `remove_dir`
+    /// deliberately refuses a directory containing any.
+    pub(crate) fn remove_empty_scratch(root: &Path, id: &str) {
+        if validate_id(id).is_err() {
+            return;
+        }
+        let _ = fs::remove_dir(root.join(id));
     }
 
     /// Writes `event` to the log, then applies it. A failed write changes
@@ -1278,6 +1400,20 @@ mod tests {
         crate::test_support::unique_temp_dir(&format!("session-{name}"))
     }
 
+    fn scratch_config(root: &Path) -> Config {
+        std::fs::create_dir_all(root).expect("test root");
+        let root = crate::paths::canonicalize(root).expect("canonical test root");
+        let home = root.join("home/.yawl");
+        let work_dir = home.join("scratch");
+        Config {
+            home_dir: home,
+            project_dir: work_dir.join(".yawl"),
+            work_dir,
+            workspace: crate::config::WorkspaceKind::Scratch,
+            ..Config::test_default()
+        }
+    }
+
     #[test]
     fn meta_records_cwd_and_model_and_lists_them() -> Result<(), Error> {
         let root = temp_root("meta");
@@ -1295,6 +1431,68 @@ mod tests {
         assert_eq!(infos[0].model, "glm-5.3");
         assert_eq!(infos[0].preview, "hello there");
         let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn scratch_chats_get_distinct_directories_and_resume_their_own() -> Result<(), Error> {
+        let root = temp_root("scratch-resume");
+        let mut first_config = scratch_config(&root);
+        let mut first = create_for_config(&mut first_config, "test")?;
+        let first_id = first.id.clone();
+        let first_dir = first_config.work_dir.clone();
+        assert_eq!(first_dir, first_config.scratch_root().join(&first_id));
+        assert!(first_dir.is_dir());
+        first.append_message(Message::user("keep this history"))?;
+        drop(first);
+
+        let mut second_config = scratch_config(&root);
+        let second = create_for_config(&mut second_config, "test")?;
+        assert_ne!(second.id, first_id);
+        assert_ne!(second_config.work_dir, first_dir);
+        drop(second);
+
+        let mut resume_config = scratch_config(&root);
+        let (resumed, missing) = open_for_config(&mut resume_config, &first_id)?;
+        assert_eq!(missing, None);
+        assert_eq!(resume_config.work_dir, first_dir);
+        assert_eq!(resumed.messages().len(), 1);
+        drop(resumed);
+
+        fs::remove_dir_all(&first_dir)?;
+        let mut missing_config = scratch_config(&root);
+        let (_resumed, missing) = open_for_config(&mut missing_config, &first_id)?;
+        assert!(missing.is_some_and(|warning| warning.contains(&first_id)));
+        assert!(missing_config.work_dir.is_dir());
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn scratch_deletion_preserves_files_unless_they_are_explicitly_removed() -> Result<(), Error> {
+        let root = temp_root("scratch-delete");
+        let mut config = scratch_config(&root);
+        let session = create_for_config(&mut config, "test")?;
+        let id = session.id.clone();
+        let dir = config.work_dir.clone();
+        let logs = config.session_dirs(&config.work_dir).project;
+        drop(session);
+        fs::write(dir.join("keep.txt"), "user work")?;
+
+        Session::delete(&logs, &id)?;
+        assert!(dir.join("keep.txt").is_file());
+        Session::remove_empty_scratch(&config.scratch_root(), &id);
+        assert!(dir.join("keep.txt").is_file());
+        Session::delete_scratch(&config.scratch_root(), &id)?;
+        assert!(!dir.exists());
+
+        let empty = create_for_config(&mut config, "test")?;
+        let empty_id = empty.id.clone();
+        let empty_dir = config.work_dir.clone();
+        drop(empty);
+        Session::remove_empty_scratch(&config.scratch_root(), &empty_id);
+        assert!(!empty_dir.exists());
+        let _ = fs::remove_dir_all(root);
         Ok(())
     }
 

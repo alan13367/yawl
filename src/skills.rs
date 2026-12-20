@@ -107,7 +107,7 @@ impl Sources {
             }
 
             sources.add_root(&cwd.join(".yawl/skills"));
-            for root in agent_skill_roots(&cwd) {
+            for root in agent_skill_roots(config, &cwd) {
                 sources.add_root(&root);
             }
         }
@@ -189,7 +189,9 @@ pub fn has_project_sources(config: &Config) -> bool {
     }
     let cwd = &config.work_dir;
     cwd.join(".yawl/skills").is_dir()
-        || agent_skill_roots(cwd).into_iter().any(|root| root.is_dir())
+        || agent_skill_roots(config, cwd)
+            .into_iter()
+            .any(|root| root.is_dir())
 }
 
 pub fn expand(skill: &Skill, arguments: &str) -> String {
@@ -215,8 +217,8 @@ pub(crate) fn tool_result(skill: &Skill) -> String {
     )
 }
 
-fn agent_skill_roots(cwd: &Path) -> Vec<PathBuf> {
-    let boundary = crate::trust::project_root(cwd);
+fn agent_skill_roots(config: &Config, cwd: &Path) -> Vec<PathBuf> {
+    let boundary = crate::trust::root_in(config.workspace(), cwd);
     let mut ancestors = Vec::new();
     for ancestor in cwd.ancestors() {
         ancestors.push(ancestor.to_path_buf());
