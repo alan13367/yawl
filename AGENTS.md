@@ -2,7 +2,7 @@
 
 ## Project
 
-Yawl is one Cargo package with a Rust 2024 library target and binary target for macOS, Linux, and Windows, plus the desktop app in `desktop/`, a separate workspace with its own lockfile so that building the `yawl` command never downloads its UI framework. It uses blocking I/O and targets Rust 1.99.0 or newer. Keep the binary small and the direct dependency count low and avoid over-engineering the codebase.
+Yawl is one Cargo package with a Rust 2024 library target and binary target for macOS, Linux, and Windows, plus the desktop app in `desktop/`, a separate workspace with its own lockfile so that building the `yawl` command never downloads its UI framework. It uses blocking I/O and targets Rust 1.99.1 or newer. Keep the binary small and the direct dependency count low and avoid over-engineering the codebase.
 
 Never spawn subagents if not explicitly requested by the user.
 
@@ -113,12 +113,13 @@ Most tests live in `#[cfg(test)]` modules beside their implementation. TUI cross
 cargo fmt --all --check
 cargo test --all-targets
 cargo clippy --all-targets -- -D warnings
+(cd desktop && cargo fmt --all --check && cargo test --all-targets && cargo clippy --all-targets -- -D warnings)
 cargo run -- --help
 cargo install --path .
 (cd desktop && cargo run -- PROJECT)     # the desktop app
 ```
 
-Run `cargo fmt --all` after editing Rust. After making code changes, run `cargo install --path .` before manual testing so the local `yawl` command uses the new build. Do not edit generated files under `target/`.
+Run `cargo fmt --all` after editing Rust, in `desktop/` too: Cargo does not reach it from the root. After making code changes, run `cargo install --path .` before manual testing so the local `yawl` command uses the new build. Do not edit generated files under `target/`.
 
 ## Code rules
 
@@ -143,4 +144,4 @@ Run `cargo fmt --all` after editing Rust. After making code changes, run `cargo 
 - Keep machine-readable output stable: add JSON fields rather than renaming or removing them, print it through `crate::text::json_line`, and keep `skill_export/SKILL.md` in step with the CLI (its tests check every flag it names against `--help`).
 - Update `README.md` when changing CLI behavior, configuration, slash commands, or the custom-tool manifest contract. Update this file when the module layout above changes.
 
-Before editing, check `git status` and preserve unrelated work. Before finishing, run the three validation commands above and review `git diff`.
+Before editing, check `git status` and preserve unrelated work. Before finishing, run the validation commands above and review `git diff`. Changes to the library need the ones in `desktop/` as well, since the app builds against it.

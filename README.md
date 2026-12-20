@@ -2,7 +2,7 @@
 
 <div align="center">
   <img src="https://raw.githubusercontent.com/alan13367/yawl/main/Assets/WelcomeScreen.png" alt="Yawl welcome screen in a terminal" width="800">
-  <p><strong>A small AI coding harness that stays in your terminal.</strong><br>
+  <p><strong>A small AI coding harness for your terminal, with a desktop app.</strong><br>
   Stream answers, run tools, keep sessions, and bring your own model.</p>
   <p>
     <a href="https://github.com/alan13367/yawl/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-7aa2f7?style=flat-square" alt="MIT license"></a>
@@ -11,7 +11,7 @@
   </p>
 </div>
 
-Yawl is a terminal AI agent for macOS, Linux, and Windows. Use the full-screen interface for interactive work or pipe input into print mode. It supports persistent sessions, custom providers, and custom tools the agent builds for you and keeps across sessions.
+Yawl is an AI agent for macOS, Linux, and Windows. Use the full-screen terminal interface or the [desktop app](#desktop-app) for interactive work, or pipe input into print mode. It supports persistent sessions, custom providers, and custom tools the agent builds for you and keeps across sessions.
 
 <table>
   <tr>
@@ -29,6 +29,8 @@ git clone https://github.com/alan13367/yawl.git
 cd yawl
 cargo install --path .
 ```
+
+This installs the `yawl` command. The [desktop app](#desktop-app) is built separately.
 
 Run `yawl` to choose a provider and model. Setup uses the same screens as `/connect`, under the Yawl wordmark with a progress line, and you can connect several providers before starting. Use `yawl --setup` to reopen setup or `yawl --doctor` to check and repair configuration. Piped input gets numbered prompts on stderr instead.
 
@@ -419,10 +421,12 @@ Yawl includes `~/.yawl/AGENTS.md` and `./AGENTS.md` in model instructions. Use t
 
 ## Development
 
-Yawl is one Cargo package using blocking I/O: a one-line binary over a library whose modules are all crate-private, so the compiler reports unused code. Agent, provider, configuration, tool, and TUI facades keep their implementations in child modules. See [AGENTS.md](AGENTS.md) for the module map and contribution rules.
+Yawl is one Cargo package using blocking I/O: a one-line binary over a library whose modules are all crate-private, so the compiler reports unused code. Agent, provider, configuration, tool, and TUI facades keep their implementations in child modules. The desktop app in `desktop/` is a separate workspace that only draws what the library gives it. See [AGENTS.md](AGENTS.md) for the module map and contribution rules.
 
 ```sh
 cargo fmt --all --check
 cargo test --all-targets
 cargo clippy --all-targets -- -D warnings
 ```
+
+Run the same three in `desktop/` too. Cargo does not reach it from the repository root.
