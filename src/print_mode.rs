@@ -90,9 +90,9 @@ pub(super) struct RunOptions {
     pub(super) timeout: Option<Duration>,
     /// The session is memory-only, so there is no id to resume.
     pub(super) ephemeral: bool,
-    /// What opening the session had to skip, reported like any other
-    /// warning so JSON callers see it too.
-    pub(super) session_warning: Option<String>,
+    /// What opening the project and the session had to skip, reported like
+    /// any other warning so JSON callers see them too.
+    pub(super) warnings: Vec<String>,
 }
 
 /// How the run ended.
@@ -146,7 +146,7 @@ pub(super) fn run(
             "version": env!("CARGO_PKG_VERSION"),
         }));
     }
-    if let Some(warning) = &options.session_warning {
+    for warning in &options.warnings {
         sink.handle(TurnEvent::Warning(warning.clone()));
     }
     agent.clear_cancellation();

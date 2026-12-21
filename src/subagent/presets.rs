@@ -1,8 +1,8 @@
 //! Subagent presets: named spawn profiles discovered from
-//! `~/.yawl/agents/` and `./.yawl/agents/` as JSON files, layered over a
-//! small set of bundled defaults. A preset pins the child's model, tool
-//! allowlist, and an extra role instruction so `subagent_spawn` can request
-//! a specialist instead of a generic child.
+//! `~/.yawl/agents/` and, for trusted projects, `./.yawl/agents/` as JSON
+//! files, layered over a small set of bundled defaults. A preset pins the
+//! child's model, tool allowlist, and an extra role instruction so
+//! `subagent_spawn` can request a specialist instead of a generic child.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -84,11 +84,22 @@ struct Source {
     files: Vec<(PathBuf, Option<SystemTime>, u64)>,
 }
 
+/// Whether the project folder has subagent presets that trust gates.
+pub(crate) fn has_project_presets(config: &Config) -> bool {
+    let [_, project] = config.agent_dirs();
+    std::fs::read_dir(&project).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            path.is_file() && path.extension().is_some_and(|ext| ext == "json")
+        })
+    })
+}
+
 /// Loads bundled presets, then every `NAME.json` under the agent
 /// directories in scan order (later directories override earlier ones on
-/// name collisions, so project presets win). Malformed files produce
-/// warnings instead of failing the spawn path. The uncached reference
-/// adapter; production scans go through [`discover_cached`].
+/// name collisions, so project presets win when trusted). Malformed files
+/// produce warnings instead of failing the spawn path. The uncached
+/// reference adapter; production scans go through [`discover_cached`].
 #[cfg(test)]
 pub(crate) fn discover(config: &Config) -> (Vec<AgentPreset>, Vec<String>) {
     load(&sources(config), &config.work_dir)
@@ -113,8 +124,13 @@ pub(crate) fn discover_cached(
 }
 
 fn sources(config: &Config) -> Vec<Source> {
+    let [global_dir, project_dir] = config.agent_dirs();
+    let mut dirs = vec![global_dir];
+    if config.project_skills_trusted() {
+        dirs.push(project_dir);
+    }
     let mut sources = Vec::new();
-    for dir in config.agent_dirs() {
+    for dir in dirs {
         match std::fs::read_dir(&dir) {
             Ok(entries) => {
                 let mut files = entries
@@ -287,7 +303,8 @@ mod tests {
         .expect("project scout override");
         std::fs::write(home.join("agents/broken.json"), "{ not json").expect("broken preset");
 
-        let config = test_config(&root.join("home/.yawl"), &root.join("project/.yawl"));
+        let mut config = test_config(&root.join("home/.yawl"), &root.join("project/.yawl"));
+        config.set_project_skills_trusted(true);
         let (presets, warnings) = discover(&config);
 
         let scout = presets.iter().find(|p| p.name == "scout").expect("scout");
@@ -317,7 +334,8 @@ mod tests {
             r#"{"description":"home reviewer"}"#,
         )
         .expect("preset");
-        let config = test_config(&home, &project);
+        let mut config = test_config(&home, &project);
+        config.set_project_skills_trusted(true);
         let mut cache = DiscoveryCache::default();
 
         let first = discover_cached(&config, &mut cache);
@@ -358,6 +376,39 @@ mod tests {
                 .any(|warning| warning.contains("broken.json"))
         );
         assert_eq!(discover(&config).0, broken.0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn project_presets_wait_for_trust() {
+        let root = crate::test_support::unique_temp_dir("presets-trust");
+        let home = root.join("home/.yawl");
+        let project = root.join("project/.yawl");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(project.join("agents")).expect("project agents dir");
+        std::fs::write(
+            project.join("agents/reviewer.json"),
+            r#"{"description":"project reviewer"}"#,
+        )
+        .expect("project preset");
+        let mut config = test_config(&home, &project);
+        assert!(has_project_presets(&config));
+        let mut cache = DiscoveryCache::default();
+
+        let (presets, warnings) = discover_cached(&config, &mut cache);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!presets.iter().any(|preset| preset.name == "reviewer"));
+        assert_eq!(cache.generation(), 1);
+
+        config.set_project_skills_trusted(true);
+        let (presets, warnings) = discover_cached(&config, &mut cache);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(presets.iter().any(|preset| preset.name == "reviewer"));
+        assert_eq!(
+            cache.generation(),
+            2,
+            "trust changes refresh cached presets"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

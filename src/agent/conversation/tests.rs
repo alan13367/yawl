@@ -557,6 +557,26 @@ fn init_update_restores_existing_agents_file_on_undo() {
 }
 
 #[test]
+fn project_instructions_reach_the_system_prompt_only_when_trusted() {
+    let mut test = TestAgent::new("project-instructions-trust");
+    std::fs::write(test.root.join("cwd/AGENTS.md"), "Project guidance marker.")
+        .expect("seed AGENTS.md");
+    let system_prompt = |test: &mut TestAgent| {
+        let steps = Rc::new(RefCell::new(VecDeque::from([step("ok", Vec::new())])));
+        let systems = Rc::new(RefCell::new(Vec::new()));
+        let mut resolve = scripted_resolve_with_systems(steps, Rc::default(), Rc::clone(&systems));
+        test.agent
+            .run_with(prompt("hello"), &mut |_| {}, &mut resolve)
+            .expect("turn should complete");
+        systems.borrow()[0].clone()
+    };
+
+    assert!(!system_prompt(&mut test).contains("Project guidance marker."));
+    test.agent.config.project_skills_trusted = true;
+    assert!(system_prompt(&mut test).contains("Project guidance marker."));
+}
+
+#[test]
 fn failed_provider_does_not_persist_partial_assistant() {
     let mut test = TestAgent::new("provider-failure");
     let steps = Rc::new(RefCell::new(VecDeque::from([ProviderStep::Fail])));

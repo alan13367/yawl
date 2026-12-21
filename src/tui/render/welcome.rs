@@ -137,20 +137,25 @@ pub(in crate::tui) struct WelcomeDetails {
 
 impl WelcomeDetails {
     pub(in crate::tui) fn gather(agent: &Agent, skill_count: usize) -> Self {
-        let cwd = &agent.config().work_dir;
+        let config = agent.config();
+        let cwd = &config.work_dir;
         let home = std::env::home_dir();
         let mut location = home_relative(cwd, home.as_deref());
         if let Some(branch) = git_branch(cwd) {
             location.push_str(" · ");
             location.push_str(&branch);
         }
-        let loaded =
-            |path: &Path| std::fs::read_to_string(path).is_ok_and(|text| !text.trim().is_empty());
         let mut facts = Vec::new();
-        if loaded(&cwd.join("AGENTS.md")) {
-            facts.push("AGENTS.md".to_string());
+        if crate::prompt::has_project_instructions(config) {
+            // Untrusted instructions stay out of the prompt, which is easy to
+            // miss in a project declined long ago.
+            facts.push(if config.project_skills_trusted() {
+                "AGENTS.md".to_string()
+            } else {
+                "AGENTS.md (not trusted)".to_string()
+            });
         }
-        if loaded(&agent.config().home_dir.join("AGENTS.md")) {
+        if crate::prompt::has_instructions(&config.home_dir.join("AGENTS.md")) {
             facts.push("~/.yawl/AGENTS.md".to_string());
         }
         if skill_count > 0 {
@@ -364,6 +369,48 @@ mod tests {
 
         let details = WelcomeDetails::new("~/a/very/long/project/path · main", &[]);
         assert_eq!(details.rows(12), ["…path · main"]);
+    }
+
+    #[test]
+    fn project_agents_fact_says_when_it_is_not_trusted() {
+        let root = crate::test_support::unique_temp_dir("welcome-trust");
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).expect("project");
+        std::fs::write(project.join("AGENTS.md"), "project rules").expect("project instructions");
+        let home = root.join("home/.yawl");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::write(home.join("AGENTS.md"), "global rules").expect("global instructions");
+        let agent = |trusted: bool| {
+            let config = crate::config::Config {
+                model: Some("test".into()),
+                home_dir: home.clone(),
+                project_dir: project.join(".yawl"),
+                work_dir: project.clone(),
+                project_skills_trusted: trusted,
+                ..crate::config::Config::test_default()
+            };
+            let session = crate::session::Session::create(
+                &config.session_dirs(&project).project,
+                &project,
+                "test",
+            )
+            .expect("session");
+            Agent::new(config, "test".into(), session)
+        };
+
+        let untrusted = WelcomeDetails::gather(&agent(false), 0);
+        assert_eq!(
+            untrusted.facts,
+            ["AGENTS.md (not trusted)", "~/.yawl/AGENTS.md"]
+        );
+        assert_eq!(
+            untrusted.to_plain().facts,
+            ["AGENTS.md (not trusted)", "~/.yawl/AGENTS.md"],
+            "the window shows it too"
+        );
+        let trusted = WelcomeDetails::gather(&agent(true), 0);
+        assert_eq!(trusted.facts, ["AGENTS.md", "~/.yawl/AGENTS.md"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

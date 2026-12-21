@@ -317,7 +317,10 @@ fn trust_page(root: &Path, found: &[&str], verify_command: Option<&str>) -> Page
     );
     let mut details = vec![path.clone()];
     if !found.is_empty() {
-        details.push(format!("This project defines {}.", list(found)));
+        details.push(format!(
+            "This project defines {}.",
+            crate::project_trust::phrase(found)
+        ));
     }
     if let Some(command) = verify_command {
         details.push(format!(
@@ -361,16 +364,6 @@ fn trust_page(root: &Path, found: &[&str], verify_command: Option<&str>) -> Page
         },
         notice: None,
         busy: false,
-    }
-}
-
-/// "skills, tools, and provider settings".
-fn list(items: &[&str]) -> String {
-    match items {
-        [] => String::new(),
-        [only] => (*only).to_string(),
-        [first, second] => format!("{first} and {second}"),
-        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
     }
 }
 
@@ -520,6 +513,5 @@ mod tests {
             script.choose(&mut page, &mut |_| false).expect("answer"),
             PickerAction::Choice(1)
         ));
-        assert_eq!(list(&["a", "b", "c"]), "a, b, and c");
     }
 }

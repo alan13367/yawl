@@ -1009,6 +1009,7 @@ impl Conversation {
                     custom_tools: registry.personalization().as_deref(),
                     preset_role: self.role_fragment(),
                     restriction: registry.restriction_summary().as_deref(),
+                    project_trusted: self.config.project_skills_trusted(),
                 },
             ),
             Some(_) => crate::prompt::build_subagent_system_prompt(
@@ -1017,6 +1018,7 @@ impl Conversation {
                 self.role_fragment(),
                 registry.restriction_summary().as_deref(),
                 registry.has_web_tools(),
+                self.config.project_skills_trusted(),
                 registry.skills(),
             ),
         }

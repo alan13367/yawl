@@ -1,4 +1,5 @@
-//! Persistent project trust used to gate project-controlled skill sources.
+//! Persistent project trust used to gate project-controlled settings and
+//! sources.
 
 use std::path::{Path, PathBuf};
 

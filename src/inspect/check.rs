@@ -107,12 +107,24 @@ fn check_config(
     problems: &mut Vec<Problem>,
 ) {
     match crate::project_trust::resolve_quietly(config, trust_project) {
-        Ok(pending) if pending.is_empty() => {}
+        Ok(pending) if pending.is_empty() => {
+            let declined = crate::project_trust::declined(config);
+            if !declined.is_empty() {
+                problems.push(Problem::warning(
+                    "project",
+                    format!(
+                        "this project is not trusted, so its {} are ignored",
+                        crate::project_trust::phrase(&declined)
+                    ),
+                    Some(crate::project_trust::DECLINED_FIX),
+                ));
+            }
+        }
         Ok(pending) => problems.push(Problem::warning(
             "project",
             format!(
-                "this project's {} are ignored until the project is trusted",
-                pending.join(", ")
+                "this project defines {}, which stay ignored until the project is trusted",
+                crate::project_trust::phrase(&pending)
             ),
             Some("pass --trust-project if the user trusts this repository"),
         )),
@@ -284,6 +296,55 @@ mod tests {
         let problem = problems.last().expect("unknown provider is a problem");
         assert!(problem.message.contains("'nowhere'"));
         assert_eq!(readiness.provider.as_deref(), Some("nowhere"));
+    }
+
+    #[test]
+    fn ignored_project_settings_are_warned_about_until_the_project_is_trusted() {
+        let root = crate::test_support::unique_temp_dir("check-trust");
+        let work_dir = root.join("project");
+        std::fs::create_dir_all(&work_dir).expect("project dir");
+        std::fs::write(work_dir.join("AGENTS.md"), "project rules").expect("instructions");
+        let config = Config {
+            home_dir: root.join("home"),
+            project_dir: work_dir.join(".yawl"),
+            work_dir,
+            ..Config::test_default()
+        };
+        let project_problems = |trust_project: bool| {
+            let mut problems = Vec::new();
+            check_config(
+                &mut config.clone(),
+                None,
+                trust_project,
+                false,
+                &mut Readiness::default(),
+                &mut problems,
+            );
+            problems.retain(|problem| problem.area == "project");
+            problems
+        };
+
+        let undecided = project_problems(false);
+        assert_eq!(
+            undecided[0].message,
+            "this project defines AGENTS.md instructions, which stay ignored until the project is trusted"
+        );
+
+        crate::trust::store(&config.home_dir, &config.trust_root(), false).expect("declined");
+        let declined = project_problems(false);
+        assert_eq!(
+            declined[0].message,
+            "this project is not trusted, so its AGENTS.md instructions are ignored"
+        );
+        assert!(
+            declined[0]
+                .fix
+                .as_deref()
+                .is_some_and(|fix| fix.contains("~/.yawl/trust.json"))
+        );
+
+        assert!(project_problems(true).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

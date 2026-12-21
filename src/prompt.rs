@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use crate::config::Config;
 use crate::skills::Skill;
 
 #[derive(Clone, Copy)]
@@ -31,6 +32,8 @@ pub(crate) struct MainPromptState<'a> {
     pub(crate) preset_role: Option<&'a str>,
     /// The allowed tools of that preset, when it restricts them.
     pub(crate) restriction: Option<&'a str>,
+    /// Whether project `AGENTS.md` instructions may be loaded.
+    pub(crate) project_trusted: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -39,6 +42,7 @@ struct PromptOptions<'a> {
     is_subagent: bool,
     print_mode: bool,
     web_browsing: bool,
+    project_trusted: bool,
     custom_tools: Option<&'a [String]>,
 }
 
@@ -58,6 +62,7 @@ pub(crate) fn build_system_prompt(
             subagents,
             print_mode,
             web_browsing,
+            project_trusted: state.project_trusted,
             custom_tools: state.custom_tools,
             ..PromptOptions::default()
         },
@@ -104,6 +109,7 @@ pub(crate) fn build_subagent_system_prompt(
     role_fragment: Option<&str>,
     restriction: Option<&str>,
     web_browsing: bool,
+    project_trusted: bool,
     skills: &[Skill],
 ) -> String {
     let fragment = [role_fragment, restriction]
@@ -119,6 +125,7 @@ pub(crate) fn build_subagent_system_prompt(
         PromptOptions {
             is_subagent: true,
             web_browsing,
+            project_trusted,
             ..PromptOptions::default()
         },
         (!fragment.is_empty()).then_some(fragment.as_str()),
@@ -277,12 +284,14 @@ Tools:
         "~/.yawl/AGENTS.md",
         &global_dir.join("AGENTS.md"),
     );
-    append_instructions(
-        &mut prompt,
-        "project_instructions",
-        "AGENTS.md",
-        &cwd.join("AGENTS.md"),
-    );
+    if options.project_trusted {
+        append_instructions(
+            &mut prompt,
+            "project_instructions",
+            "AGENTS.md",
+            &cwd.join("AGENTS.md"),
+        );
+    }
     if options.subagents {
         prompt.push_str(r#"
 <subagent_guidance>
@@ -342,6 +351,16 @@ fn push_xml_escaped(output: &mut String, value: &str) {
             _ => output.push(character),
         }
     }
+}
+
+/// Whether the project folder has an `AGENTS.md` that trust gates.
+pub(crate) fn has_project_instructions(config: &Config) -> bool {
+    has_instructions(&config.work_dir.join("AGENTS.md"))
+}
+
+/// Whether the instructions file at `path` would add anything to the prompt.
+pub(crate) fn has_instructions(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|contents| !contents.trim().is_empty())
 }
 
 fn append_instructions(prompt: &mut String, tag: &str, display_path: &str, path: &Path) {
@@ -558,10 +577,31 @@ mod tests {
         std::fs::write(project_dir.join("YAWL.md"), "legacy rule")
             .expect("legacy instructions should be written");
 
-        let prompt = build_system_prompt_from(
+        let untrusted = build_system_prompt_from(
             &project_dir,
             &global_dir,
             PromptOptions::default(),
+            None,
+            &[],
+            None,
+        );
+        assert!(untrusted.contains("global rule"));
+        assert!(
+            !untrusted.contains("project rule"),
+            "untrusted project instructions must stay out of the prompt"
+        );
+        let child =
+            build_subagent_system_prompt(&project_dir, &global_dir, None, None, false, false, &[]);
+        assert!(child.contains("global rule"));
+        assert!(!child.contains("project rule"));
+
+        let prompt = build_system_prompt_from(
+            &project_dir,
+            &global_dir,
+            PromptOptions {
+                project_trusted: true,
+                ..PromptOptions::default()
+            },
             None,
             &[],
             None,
@@ -577,6 +617,25 @@ mod tests {
         assert!(prompt.contains("<global_instructions path=\"~/.yawl/AGENTS.md\">"));
         assert!(prompt.contains("<project_instructions path=\"AGENTS.md\">"));
         assert!(!prompt.contains("legacy rule"));
+
+        let trusted_child =
+            build_subagent_system_prompt(&project_dir, &global_dir, None, None, false, true, &[]);
+        assert!(trusted_child.contains("project rule"));
+    }
+
+    #[test]
+    fn project_instructions_check_ignores_absent_and_blank_files() {
+        let dirs = TestDirs::new();
+        let config = Config {
+            work_dir: dirs.0.clone(),
+            ..Config::test_default()
+        };
+        assert!(!has_project_instructions(&config));
+        std::fs::create_dir_all(&dirs.0).expect("project dir");
+        std::fs::write(dirs.0.join("AGENTS.md"), " \n\t").expect("blank file");
+        assert!(!has_project_instructions(&config));
+        std::fs::write(dirs.0.join("AGENTS.md"), "rules").expect("instructions");
+        assert!(has_project_instructions(&config));
     }
 
     #[test]
@@ -598,6 +657,7 @@ mod tests {
             &[],
             MainPromptState {
                 init: true,
+                project_trusted: true,
                 ..MainPromptState::default()
             },
         );
@@ -608,7 +668,10 @@ mod tests {
             false,
             false,
             &[],
-            MainPromptState::default(),
+            MainPromptState {
+                project_trusted: true,
+                ..MainPromptState::default()
+            },
         );
 
         let project_position = init
@@ -719,6 +782,7 @@ mod tests {
             &global,
             PromptOptions {
                 subagents: true,
+                project_trusted: true,
                 ..PromptOptions::default()
             },
             None,
@@ -775,13 +839,14 @@ mod tests {
             block_start < fragment_at && fragment_at < block_end,
             "the preset fragment must land inside the role block"
         );
-        let plain = build_subagent_system_prompt(&dirs.0, &dirs.0, None, None, false, &[]);
+        let plain = build_subagent_system_prompt(&dirs.0, &dirs.0, None, None, false, false, &[]);
         assert!(!plain.contains("may use only"));
         let restricted = build_subagent_system_prompt(
             &dirs.0,
             &dirs.0,
             Some("You are a scout."),
             Some("You may use only these tools: read_file (read files)."),
+            false,
             false,
             &[],
         );

@@ -114,8 +114,9 @@ pub struct Config {
     pub(crate) global_skill_dirs: Vec<PathBuf>,
     /// A `skill_dirs` override supplied by `./.yawl/config.json`.
     pub(crate) project_skill_dirs: Option<Vec<PathBuf>>,
-    /// Whether project-controlled skill sources and `./.yawl/tools/` manifests
-    /// may be used this invocation.
+    /// Whether project-controlled settings and sources may be used this
+    /// invocation: `AGENTS.md` instructions, skill sources, subagent presets,
+    /// `./.yawl/tools/` manifests, verify command, and provider settings.
     pub(crate) project_skills_trusted: bool,
     pub providers: HashMap<String, ProviderConfig>,
     /// Whether the user explicitly skipped onboarding, suppressing the
@@ -204,7 +205,8 @@ impl Config {
     }
 
     /// Subagent preset scan order. Later directories override earlier ones
-    /// on name collisions, so project presets win over global presets.
+    /// on name collisions, so project presets win over global presets when
+    /// the project is trusted.
     pub fn agent_dirs(&self) -> [PathBuf; 2] {
         [
             self.home_dir.join("agents"),

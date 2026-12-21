@@ -76,10 +76,24 @@ impl Session {
         wake: Wake,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let fallback = config.model.clone().ok_or("No model is configured yet.")?;
-        let (log, warning) = crate::session::open_for_config(&mut config, id)?;
-        let model = log.resumed_model(&config, &fallback);
-        crate::app::ensure_resolvable(&config, &model)?;
-        let agent = Agent::resume(config, model, log, warning)?;
+        let (log, recreated) = crate::session::open_for_config(&mut config, id)?;
+        let folder = config.work_dir.clone();
+        let resumed: Result<Agent, Box<dyn std::error::Error>> = (|| {
+            let model = log.resumed_model(&config, &fallback);
+            crate::app::ensure_resolvable(&config, &model)?;
+            let warning = recreated.then(|| crate::session::recreated_folder_warning(id));
+            Ok(Agent::resume(config, model, log, warning)?)
+        })();
+        let agent = match resumed {
+            Ok(agent) => agent,
+            Err(error) => {
+                // Leave the folder missing, so the next attempt says so again.
+                if recreated {
+                    let _ = std::fs::remove_dir(&folder);
+                }
+                return Err(error);
+            }
+        };
         let warning = agent.session_warning();
         let mut session = Self::from_agent(agent, wake);
         if let Some(warning) = warning {

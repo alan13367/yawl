@@ -98,7 +98,7 @@ Yawl has no approval prompts. A normal run can run any shell command and edit an
 - **Read-only** (investigation, review, questions): add `--agent scout`. Yawl gets only file reading, search, and Git inspection tools, with no shell and no writes. Use this whenever the task does not need changes.
 - **Full** (implementation): no preset. Say in the prompt exactly which files or areas it may change, and check `git diff` afterwards.
 
-`yawl --list-agents --json` lists the presets `--agent` accepts. Users can define their own.
+`yawl --list-agents --json` lists the presets `--agent` accepts. Users can define their own in `~/.yawl/agents/`; project presets in `./.yawl/agents/` need a trusted project (`--trust-project`).
 
 Before a full run, make sure the user's uncommitted work is safe: commit or stash it first, or tell the user that yawl will edit the working tree. Give parallel runs that write files disjoint files.
 
@@ -111,7 +111,7 @@ Yawl starts with no knowledge of your conversation. A good delegated prompt is s
 3. Constraints: what not to touch, style rules, and whether to run tests.
 4. What to return, such as "Reply with the root cause, the fix, and the test command you ran."
 
-Yawl reads the repository's `AGENTS.md`, so do not repeat project conventions it already documents.
+When the project is trusted (`--trust-project` or a saved decision), Yawl reads the repository's `AGENTS.md`, so do not repeat project conventions it already documents; otherwise project instructions and presets are ignored.
 
 ## 6. Follow up
 
@@ -127,7 +127,7 @@ Use `--session`, not `-c`: `-c` resumes the latest session in the directory, whi
 
 - `--reasoning EFFORT` sets the reasoning effort when the model supports one. Valid values are the model's `reasoning_efforts`.
 - `--format jsonl` streams one JSON event per line (`start`, `text`, `message`, `tool_start`, `tool_end`, `usage`, `warning`, `retry`, ...), and the last line is the same `result` object. Use it when you want progress from a long run.
-- `--trust-project` lets yawl use this repository's own yawl skills, tools, and provider settings. Pass it only when the user says they trust the repository. `yawl --check --json` warns when such settings are being ignored.
+- `--trust-project` lets yawl use this repository's own `AGENTS.md` instructions, subagent presets, yawl skills, tools, verify command, and provider settings. Pass it only when the user says they trust the repository. `yawl --check --json` warns when such settings are being ignored, and a run's `warnings` say so when the user chose not to trust the repository.
 - `--list-sessions --json` lists resumable sessions in the current directory.
 - Text mode (no `--json`) streams the answer as plain text for people, which is hard to parse. Prefer `--json`.
 

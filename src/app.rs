@@ -262,7 +262,10 @@ fn run(args: Vec<String>) -> Result<i32, Box<dyn std::error::Error>> {
         format: cli.format,
         timeout,
         ephemeral: cli.ephemeral,
-        session_warning: agent.session_warning(),
+        warnings: crate::project_trust::declined_warning(agent.config())
+            .into_iter()
+            .chain(agent.session_warning())
+            .collect(),
     };
     run_print_mode(&mut agent, prompt, options)
 }

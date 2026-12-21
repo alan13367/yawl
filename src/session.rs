@@ -232,25 +232,26 @@ pub(crate) fn enter_scratch(config: &mut Config, id: &str) -> Result<(), Error> 
 }
 
 /// Opens a saved session and points a scratch config at that session's directory.
-/// Comes with a warning when that directory was missing and had to be recreated.
-pub(crate) fn open_for_config(
-    config: &mut Config,
-    id: &str,
-) -> Result<(Session, Option<String>), Error> {
+/// Also says whether that directory was missing and had to be recreated empty,
+/// which [`recreated_folder_warning`] tells the user.
+pub(crate) fn open_for_config(config: &mut Config, id: &str) -> Result<(Session, bool), Error> {
     let dirs = config.session_dirs(&config.work_dir);
     let session = Session::open_searching(&dirs.search, id)?;
     if config.workspace() != crate::config::WorkspaceKind::Scratch {
-        return Ok((session, None));
+        return Ok((session, false));
     }
     let cwd = config.scratch_root().join(&session.id);
-    let warning = (!cwd.is_dir()).then(|| {
-        format!(
-            "The scratch folder for session {id} was missing, so Yawl created an empty one. Its previous files could not be restored."
-        )
-    });
+    let recreated = !cwd.is_dir();
     fs::create_dir_all(&cwd)?;
     config.set_scratch_work_dir(cwd);
-    Ok((session, warning))
+    Ok((session, recreated))
+}
+
+/// What to say when [`open_for_config`] had to recreate a chat's folder.
+pub(crate) fn recreated_folder_warning(id: &str) -> String {
+    format!(
+        "The scratch folder for session {id} was missing, so Yawl created an empty one. Its previous files could not be restored."
+    )
 }
 
 fn session_id_base() -> (String, u64) {
@@ -878,6 +879,9 @@ pub fn list(dir: &Path) -> Result<Vec<SessionInfo>, Error> {
         let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
+        if validate_id(id).is_err() {
+            continue;
+        }
         let modified = entry
             .metadata()
             .and_then(|m| m.modified())
@@ -1453,16 +1457,17 @@ mod tests {
         drop(second);
 
         let mut resume_config = scratch_config(&root);
-        let (resumed, missing) = open_for_config(&mut resume_config, &first_id)?;
-        assert_eq!(missing, None);
+        let (resumed, recreated) = open_for_config(&mut resume_config, &first_id)?;
+        assert!(!recreated);
         assert_eq!(resume_config.work_dir, first_dir);
         assert_eq!(resumed.messages().len(), 1);
         drop(resumed);
 
         fs::remove_dir_all(&first_dir)?;
         let mut missing_config = scratch_config(&root);
-        let (_resumed, missing) = open_for_config(&mut missing_config, &first_id)?;
-        assert!(missing.is_some_and(|warning| warning.contains(&first_id)));
+        let (_resumed, recreated) = open_for_config(&mut missing_config, &first_id)?;
+        assert!(recreated);
+        assert!(recreated_folder_warning(&first_id).contains(&first_id));
         assert!(missing_config.work_dir.is_dir());
         let _ = fs::remove_dir_all(root);
         Ok(())
@@ -1590,6 +1595,21 @@ mod tests {
         let infos = list(&dir)?;
         assert_eq!(infos.len(), 1);
         assert_eq!(infos[0].id, kept_id);
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn list_skips_logs_with_unopenable_ids() -> Result<(), Error> {
+        let root = temp_root("invalid-id-list");
+        let dir = root.join("sessions");
+        fs::create_dir_all(&dir)?;
+        write_session(&dir, "20260101-000000-0001", "kept")?;
+        write_session(&dir, "not a valid id", "stray")?;
+
+        let infos = list(&dir)?;
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].id, "20260101-000000-0001");
         let _ = fs::remove_dir_all(&root);
         Ok(())
     }

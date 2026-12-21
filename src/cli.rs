@@ -12,7 +12,7 @@ Options:
   -m, --model MODEL           Override the configured model
   -c, --continue              Resume the most recent session
       --session ID            Resume a session by id
-      --trust-project         Trust project skills and provider settings for this invocation
+      --trust-project         Use this project's AGENTS.md, skills, tools, and settings for this run
       --login PROVIDER        Log into a subscription provider
       --setup                 Run provider and model onboarding again
       --doctor                Diagnose and repair the configuration

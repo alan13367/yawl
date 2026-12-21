@@ -548,8 +548,8 @@ impl Conversation {
         let dirs = self.config.session_dirs(&self.config.work_dir);
         let old_id = self.session_id().to_string();
         let abandon_empty = old_id != id && !crate::session::has_message(&dirs.project, &old_id);
-        let (session, warning) = crate::session::open_for_config(&mut self.config, id)?;
-        self.workspace_warning = warning;
+        let (session, recreated) = crate::session::open_for_config(&mut self.config, id)?;
+        self.workspace_warning = recreated.then(|| crate::session::recreated_folder_warning(id));
         // Continue with the model the session last used, unless its provider is
         // gone from the config.
         let model = session.resumed_model(&self.config, &self.model);

@@ -100,9 +100,22 @@ fn workspace_config(
     {
         return Err(format!("{} is not a folder", shown(&project.to_string_lossy())).into());
     }
-    let mut config = load_workspace(workspace)?;
-    if let (Workspace::Scratch(_), Some(id)) = (workspace, saved) {
-        crate::session::enter_scratch(&mut config, id)?;
+    let config = load_workspace(workspace)?;
+    workspace_config_with(workspace, config, saved, trust)
+}
+
+fn workspace_config_with(
+    workspace: &Workspace,
+    mut config: Config,
+    saved: Option<&str>,
+    trust: Option<Trust>,
+) -> Result<Result<Config, Untrusted>, Box<dyn std::error::Error>> {
+    if let (Workspace::Scratch(_), Some(id)) = (workspace, saved)
+        && crate::session::enter_scratch(&mut config, id).is_err()
+    {
+        // The bad id cannot be opened; leave the config for a new chat so
+        // open_config's resume fallback reports it.
+        return Ok(Ok(config));
     }
     settle_trust(config, trust)
 }
@@ -800,6 +813,47 @@ mod tests {
         assert_ne!(session.id(), gone);
         let shown = notices(&session).join("\n");
         assert!(shown.contains("Could not resume"), "{shown}");
+        drop(session);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_invalid_saved_id_opens_a_new_chat_with_a_notice() {
+        let (root, config, _, _) = saved_chat("desktop-resume-invalid");
+        let workspace = Workspace::Scratch(root.join("home/.yawl/scratch"));
+        let config = workspace_config_with(&workspace, config, Some("bad/id"), None)
+            .expect("config")
+            .expect("no trust question");
+        let opened = open_config(config, Some("bad/id"), Arc::new(|| {})).expect("a session");
+        let Opened::Session(session) = opened else {
+            panic!("no session");
+        };
+        let shown = notices(&session).join("\n");
+        assert!(shown.contains("Could not resume"), "{shown}");
+        assert!(shown.contains("invalid session id"), "{shown}");
+        drop(session);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_failed_resume_removes_the_folder_it_recreated() {
+        let (root, config, id, folder) = saved_chat("desktop-resume-failed");
+        std::fs::remove_dir(&folder).expect("the folder goes missing");
+        let mut broken = config.clone();
+        broken.providers.clear();
+        let error = Session::resume_saved(broken, &id, Arc::new(|| {}))
+            .err()
+            .expect("resume should fail");
+        assert!(error.to_string().contains("local"), "{error}");
+        assert!(
+            !folder.exists(),
+            "the recreated empty folder should be removed"
+        );
+
+        let session = Session::resume_saved(config, &id, Arc::new(|| {})).expect("a session");
+        assert!(folder.is_dir());
+        let shown = notices(&session).join("\n");
+        assert!(shown.contains("scratch folder"), "{shown}");
         drop(session);
         let _ = std::fs::remove_dir_all(root);
     }
