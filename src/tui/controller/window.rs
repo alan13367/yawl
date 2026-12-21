@@ -10,12 +10,12 @@ use crate::agent::{Agent, PlanPhase};
 use crate::chat::{DiffLine, Entry as Shown, Submission, Wake};
 use crate::config::{Config, Theme as ThemeSetting, UiColor, WorkspaceKind};
 use crate::desktop::{
-    Choice, Completion, DraftKey, Entry, Git, GitAction, GitSetup, Line, Menu, MenuAction, Panel,
-    Pick, Process, Question, Remote, Setting, SettingChange, Step, Subagent, SubagentLog, Theme,
-    Tone, Tool, ToolStatus, Waiting, Welcome, Workspace,
+    Choice, Completion, DraftKey, Entry, Git, GitAction, GitSetup, Menu, MenuAction, Panel, Pick,
+    Process, Question, Remote, Setting, SettingChange, Step, Subagent, Theme, ToolStatus, Waiting,
+    Welcome, Workspace,
 };
 use crate::error::Error;
-use crate::subagent::{RunOrigin, SubagentSnapshot, SubagentStatus, SubagentTranscriptItem};
+use crate::subagent::{RunOrigin, SubagentSnapshot};
 use crate::text::{Tabs, sanitize_block, sanitize_line};
 
 use super::super::commands::delete_session;
@@ -27,8 +27,9 @@ use super::super::picker::{
 };
 use super::super::remote::{self, RemoteInput};
 use super::super::state::{QuestionInput, ViewState};
+use super::super::subagents::window::{self as subagents, SubagentLog};
 use super::super::terminal::Terminal;
-use super::super::tool_view::{self, SubagentLabel, ToolLine};
+use super::super::tool_view::{self, SubagentLabel};
 use super::super::{git::window as git_window, markdown, processes, status_bar, theme};
 use super::{Busy, Controller, Flow};
 
@@ -46,6 +47,8 @@ const STATUS_WIDTH: usize = 400;
 pub struct Session {
     controller: Controller<RemoteInput<io::Empty>>,
     completions: Vec<Completion>,
+    /// The draft whose completions were closed, until it changes.
+    uncompleted: Option<String>,
     /// The session's id, also while a turn has the agent.
     id: String,
     /// The draft, while the composer's editor holds a queued message.
@@ -120,6 +123,7 @@ impl Session {
                 busy: None,
             },
             completions: Vec::new(),
+            uncompleted: None,
             id: String::new(),
             draft: None,
             panel: None,
@@ -189,7 +193,18 @@ impl Session {
 
     /// What the session is doing, or the result of the last small action.
     pub fn activity(&self) -> String {
-        line(&self.controller.state.chat.activity)
+        let activity = line(&self.controller.state.chat.activity);
+        if !self.is_running() {
+            return activity;
+        }
+        // The conversation shows which tool runs.
+        match activity.as_str() {
+            "" | "running tool" => "Working".into(),
+            "sending" => "Waiting for the model".into(),
+            "responding" => "Writing".into(),
+            "reasoning" => "Thinking".into(),
+            _ => super::super::subagents::capitalized(&activity),
+        }
     }
 
     /// The configured status line.
@@ -321,6 +336,11 @@ impl Session {
     /// Returns whether one did.
     pub fn key(&mut self, key: DraftKey) -> bool {
         let key = match key {
+            DraftKey::Escape if !self.completions.is_empty() => {
+                self.uncompleted = Some(self.controller.editor.text());
+                self.completions.clear();
+                return true;
+            }
             DraftKey::Escape if self.is_running() => return self.stop(),
             DraftKey::Escape => return false,
             DraftKey::Tab => Key::Tab,
@@ -400,16 +420,19 @@ impl Session {
         !self.controller.state.chat.hide_reasoning
     }
 
+    /// The item at `index`, unless there is nothing to show of it.
+    fn shown(&self, index: usize) -> Option<&Shown> {
+        let entry = self.controller.state.chat.transcript.entry(index)?;
+        // The window has its own card for this.
+        let pairing = matches!(entry, Shown::Notice(text) if text.starts_with(remote::LISTENING));
+        (!entry.is_hidden() && !pairing).then_some(entry)
+    }
+
     /// What the item at `index` is, or `None` when it has nothing to show.
     /// Once `false` comes with it, it does not change any more.
     pub fn step(&self, index: usize) -> Option<(Step, bool)> {
         let state = &self.controller.state;
-        let transcript = &state.chat.transcript;
-        let entry = transcript.entry(index)?;
-        if entry.is_hidden() {
-            return None;
-        }
-        Some(match entry {
+        Some(match self.shown(index)? {
             Shown::User(_) | Shown::Steer(_) => (Step::Message, false),
             Shown::Assistant(_) => (Step::Answer, false),
             Shown::Reasoning { started, .. } => (Step::Thought, started.is_some()),
@@ -421,7 +444,7 @@ impl Session {
                 running,
                 ..
             } => {
-                let status = status(*running, *is_error);
+                let status = tool_view::status(*running, *is_error);
                 let labels = subagent_labels(&state.subagent_snapshots);
                 let brief = tool_view::brief(name, args, output, status, &labels);
                 (Step::Tool(brief), *running)
@@ -435,9 +458,8 @@ impl Session {
     pub fn entry(&self, index: usize) -> Option<Entry> {
         let state = &self.controller.state;
         let transcript = &state.chat.transcript;
-        let entry = transcript.entry(index)?;
-        let hidden = matches!(entry, Shown::Reasoning { .. }) && state.chat.hide_reasoning;
-        if entry.is_hidden() || hidden {
+        let entry = self.shown(index)?;
+        if matches!(entry, Shown::Reasoning { .. }) && state.chat.hide_reasoning {
             return None;
         }
         Some(match entry {
@@ -465,12 +487,11 @@ impl Session {
                 running,
                 started,
             } => {
-                let mut tool = tool(
-                    (name, args, output),
-                    *is_error,
-                    started.filter(|_| *running),
-                    &subagent_labels(&state.subagent_snapshots),
-                );
+                let labels = subagent_labels(&state.subagent_snapshots);
+                let started = started.filter(|_| *running);
+                let call = (name.as_str(), args.as_str(), output.as_str());
+                let mut tool = tool_view::plain_tool(call, *is_error, started, &labels);
+                tool.subagent = subagent_of(name, args, output, &labels);
                 if *running {
                     tool.status = ToolStatus::Running;
                     tool.brief.status = ToolStatus::Running;
@@ -479,21 +500,26 @@ impl Session {
                 Entry::Tool(tool)
             }
             Shown::SubagentResult {
+                id,
                 name,
                 status,
                 content,
-                ..
             } => Entry::Subagent {
+                id: state
+                    .subagent_snapshots
+                    .iter()
+                    .any(|it| it.id.as_str() == id)
+                    .then(|| id.clone()),
                 name: line(name),
                 status: line(status),
                 text: block(content),
             },
-            Shown::Notice(text) => Entry::Notice(without_qr_code(&block(text))),
+            Shown::Notice(text) => Entry::Notice(block(text)),
             Shown::Diff { path, lines } => Entry::Diff {
                 path: line(path),
                 lines: lines
                     .iter()
-                    .map(|line: &DiffLine| plain_line(line.into()))
+                    .map(|line: &DiffLine| tool_view::plain_line(line.into()))
                     .collect(),
             },
         })
@@ -847,34 +873,37 @@ impl Session {
 
     pub fn subagents(&self) -> Vec<Subagent> {
         let snapshots = self.controller.state.subagent_snapshots.iter();
-        snapshots.map(subagent).collect()
+        snapshots.map(subagents::subagent).collect()
     }
 
     pub fn subagent_log(&self, id: &str) -> Option<SubagentLog> {
-        let manager = &self.controller.state.subagent_manager;
-        let (snapshots, _) = manager.display_snapshots(Some(id));
-        let snapshot = snapshots
-            .iter()
-            .find(|snapshot| snapshot.id.as_str() == id)?;
-        Some(subagent_log(snapshot))
+        SubagentLog::new(
+            &self.controller.state.subagent_manager,
+            id,
+            self.shows_thoughts(),
+        )
     }
 
     /// Sends a message to a subagent: to its running turn, or as a new one.
-    pub fn message_subagent(&mut self, id: &str, message: &str) {
-        let result = self.controller.state.subagent_manager.steer(id, message);
-        self.report(result);
-    }
-
-    /// Sends a message a running subagent reads after its current turn.
-    pub fn message_subagent_later(&mut self, id: &str, message: &str) {
+    /// With `later`, a running one reads it after its current turn.
+    ///
+    /// # Errors
+    ///
+    /// Says why the subagent did not take the message.
+    pub fn message_subagent(&mut self, id: &str, message: &str, later: bool) -> Result<(), String> {
         let manager = &self.controller.state.subagent_manager;
-        let result = manager.send(id, message, RunOrigin::PrivateUser);
-        self.report(result);
+        if later {
+            manager.send(id, message, RunOrigin::PrivateUser)?;
+        } else {
+            manager.steer(id, message)?;
+        }
+        self.settle();
+        Ok(())
     }
 
+    /// Asks a subagent to stop. It settles on its own.
     pub fn stop_subagent(&mut self, id: &str) {
-        let manager = &self.controller.state.subagent_manager;
-        let result = manager.cancel(&[id.to_string()], true);
+        let result = self.controller.state.subagent_manager.stop(id);
         self.report(result);
     }
 
@@ -921,7 +950,7 @@ impl Session {
             address: pairing.snapshot.address?.to_string(),
             controlled: pairing.snapshot.controlled,
             peer: pairing.snapshot.peer.map(|peer| peer.to_string()),
-            code: pairing.link,
+            invite: pairing.invite,
         })
     }
 
@@ -1025,7 +1054,9 @@ impl Session {
             editor.restore_submission(draft);
         }
         sync_completion_filter(state, editor);
-        let rows = if editing {
+        let text = editor.text();
+        self.uncompleted.take_if(|closed| *closed != text);
+        let rows = if editing || self.uncompleted.is_some() {
             Vec::new()
         } else {
             menu_rows(state, editor)
@@ -1096,67 +1127,6 @@ fn decode(data: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(data).ok()
 }
 
-/// The window draws the pairing code itself.
-fn without_qr_code(notice: &str) -> String {
-    match notice.split_once("```\n") {
-        Some((before, rest)) if rest.starts_with('█') => {
-            let after = rest.split_once("```").map_or("", |(_, after)| after);
-            format!("{}\n\n{}", before.trim_end(), after.trim_start())
-        }
-        _ => notice.to_string(),
-    }
-}
-
-fn plain_line(line: ToolLine) -> Line {
-    Line {
-        text: sanitize_line(&line.text, Tabs::Space),
-        tone: match line.tone {
-            tool_view::Tone::Header => Tone::Strong,
-            tool_view::Tone::Output => Tone::Normal,
-            tool_view::Tone::Muted => Tone::Muted,
-            tool_view::Tone::Added => Tone::Added,
-            tool_view::Tone::Removed => Tone::Removed,
-            tool_view::Tone::Error => Tone::Error,
-        },
-    }
-}
-
-/// `running_since` is set while the call runs.
-fn tool(
-    (name, args, output): (&str, &str, &str),
-    is_error: bool,
-    running_since: Option<Instant>,
-    labels: &[SubagentLabel],
-) -> Tool {
-    let running = running_since.is_some();
-    let lines = tool_view::plain_lines(name, args, output, is_error, running, labels);
-    let mut lines = lines.into_iter().map(plain_line);
-    let title = lines.next().map_or_else(|| line(name), |line| line.text);
-    let mut lines = lines
-        .skip_while(|line| line.text.trim().is_empty())
-        .collect::<Vec<_>>();
-    while lines.last().is_some_and(|line| line.text.trim().is_empty()) {
-        lines.pop();
-    }
-    let status = status(running, is_error);
-    Tool {
-        brief: tool_view::brief(name, args, output, status, labels),
-        title,
-        lines,
-        status,
-        elapsed: running_since.map(|started| started.elapsed()),
-        images: 0,
-    }
-}
-
-fn status(running: bool, is_error: bool) -> ToolStatus {
-    match (running, is_error) {
-        (true, _) => ToolStatus::Running,
-        (false, true) => ToolStatus::Failed,
-        (false, false) => ToolStatus::Done,
-    }
-}
-
 fn subagent_labels(snapshots: &[SubagentSnapshot]) -> Vec<SubagentLabel> {
     let label = |snapshot: &SubagentSnapshot| SubagentLabel {
         id: snapshot.id.to_string(),
@@ -1166,81 +1136,53 @@ fn subagent_labels(snapshots: &[SubagentSnapshot]) -> Vec<SubagentLabel> {
     snapshots.iter().map(label).collect()
 }
 
-fn subagent(snapshot: &SubagentSnapshot) -> Subagent {
-    let active = snapshot.status.is_active();
-    Subagent {
-        id: snapshot.id.to_string(),
-        name: line(&snapshot.name),
-        preset: line(&snapshot.agent),
-        model: line(&snapshot.model),
-        status: snapshot.status.label().to_string(),
-        active,
-        failed: snapshot.status == SubagentStatus::Failed,
-        activity: if active {
-            line(&snapshot.current_activity)
-        } else {
-            line(&snapshot.error)
+/// The tracked subagent that a call started or is about, if it is one.
+fn subagent_of(name: &str, args: &str, output: &str, labels: &[SubagentLabel]) -> Option<String> {
+    let args = || serde_json::from_str::<serde_json::Value>(args).ok();
+    let id = match name {
+        // `started sa-1`, or `queued sa-1; ...`.
+        "subagent_spawn" => {
+            let id = output.split_whitespace().nth(1)?;
+            id.trim_end_matches(';').to_string()
+        }
+        "subagent_send" => args()?.get("id")?.as_str()?.to_string(),
+        "subagent_wait" | "subagent_cancel" => match args()?.get("ids")?.as_array()?.as_slice() {
+            [id] => id.as_str()?.to_string(),
+            _ => return None,
         },
-        elapsed: snapshot.elapsed(Instant::now()),
-        context_tokens: snapshot.context_tokens,
-        context_window: snapshot.context_window,
-    }
+        _ => return None,
+    };
+    labels.iter().any(|label| label.id == id).then_some(id)
 }
 
-fn subagent_log(snapshot: &SubagentSnapshot) -> SubagentLog {
-    let settled = snapshot.transcript.iter().map(|item| match &**item {
-        SubagentTranscriptItem::User { text, .. } | SubagentTranscriptItem::Steer { text, .. } => {
-            Entry::User(block(text))
-        }
-        SubagentTranscriptItem::Assistant(text) => Entry::Assistant {
-            text: block(text),
-            streaming: false,
-        },
-        SubagentTranscriptItem::Reasoning { text, duration, .. } => Entry::Reasoning {
-            text: block(text),
-            streaming: false,
-            duration: *duration,
-        },
-        SubagentTranscriptItem::Tool {
-            name,
-            arguments,
-            output,
-            is_error,
-        } => Entry::Tool(tool((name, arguments, output), *is_error, None, &[])),
-    });
-    let mut entries = settled.collect::<Vec<_>>();
-    if !snapshot.live_reasoning.is_empty() {
-        entries.push(Entry::Reasoning {
-            text: block(&snapshot.live_reasoning),
-            streaming: snapshot.live_reasoning_duration.is_none(),
-            duration: snapshot.live_reasoning_duration,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_names_the_subagent_whose_log_it_opens() {
+        let labels = [1, 2].map(|number| SubagentLabel {
+            id: format!("sa-{number}"),
+            name: format!("agent {number}"),
+            active: true,
         });
-    }
-    if !snapshot.live_assistant.is_empty() {
-        entries.push(Entry::Assistant {
-            text: block(&snapshot.live_assistant),
-            streaming: true,
-        });
-    }
-    if let Some(live) = &snapshot.current_tool {
-        entries.push(Entry::Tool(tool(
-            (&live.name, &live.arguments, &live.output),
-            live.is_error,
-            Some(live.started),
-            &[],
-        )));
-    }
-    let waiting = |steers: bool| {
-        move |message: &crate::subagent::QueuedSubagentMessage| Waiting {
-            text: line(&message.text),
-            steers,
+        for (name, args, output, id) in [
+            ("subagent_spawn", "{}", "started sa-1", Some("sa-1")),
+            (
+                "subagent_spawn",
+                "{}",
+                "queued sa-2; it waits",
+                Some("sa-2"),
+            ),
+            ("subagent_spawn", "{}", "", None),
+            ("subagent_spawn", "{}", "started sa-9", None),
+            ("subagent_send", r#"{"id":"sa-2"}"#, "", Some("sa-2")),
+            ("subagent_wait", r#"{"ids":["sa-1"]}"#, "", Some("sa-1")),
+            ("subagent_wait", r#"{"ids":["sa-1","sa-2"]}"#, "", None),
+            ("shell", r#"{"id":"sa-1"}"#, "started sa-1", None),
+        ] {
+            let found = subagent_of(name, args, output, &labels);
+            assert_eq!(found.as_deref(), id, "{name} {args} {output}");
         }
-    };
-    let steers = snapshot.pending_steers.iter().map(waiting(true));
-    SubagentLog {
-        entries,
-        waiting: steers
-            .chain(snapshot.queued_messages.iter().map(waiting(false)))
-            .collect(),
     }
 }

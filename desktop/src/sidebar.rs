@@ -11,6 +11,8 @@ use yawl::desktop::{Earlier, Project, Workspace};
 use crate::projects::{Deletion, Line, Mark, Notice};
 use crate::{App, Stage, icons};
 
+/// Puts the title of a session under the name of its project.
+const SESSION_INSET: f32 = 30.0;
 const ROW: f32 = 31.0;
 const ACTION: f32 = 30.0;
 
@@ -247,11 +249,11 @@ fn line_of(line: Line, k: &Kit) -> El {
             let path = project.path().to_path_buf();
             SidebarRow::new(label)
                 .title_style(k.ty.small)
-                .depth(1)
                 .height(ROW)
                 .select_only()
                 .on_select(move |s: &mut App, _: &mut Tx| s.toggle_all_sessions(&path))
                 .build(k)
+                .pl(SESSION_INSET)
         }
     }
 }
@@ -314,7 +316,6 @@ fn session_row(
 ) -> El {
     let (workspace, id) = (project.workspace.clone(), session.id.clone());
     let row = SidebarRow::new(session.title.clone())
-        .depth(1)
         .detail(session.age.clone())
         .height(ROW)
         .selected(open)
@@ -327,7 +328,8 @@ fn session_row(
     let id = session.id.clone();
     let mut shown = row
         .on_close(move |s: &mut App, _: &mut Tx| s.ask_to_delete(&id))
-        .build(k);
+        .build(k)
+        .pl(SESSION_INSET);
     if project.workspace.is_scratch() {
         let workspace = project.workspace.clone();
         let id = session.id.clone();
@@ -381,7 +383,6 @@ fn deletion_row(
         .key("delete")
         .transition(Transition::offset(14.0, 0.0).combined(Transition::opacity()));
     SidebarRow::new(session.title.clone())
-        .depth(1)
         .height(ROW)
         .selected(open)
         .select_only()
@@ -393,6 +394,7 @@ fn deletion_row(
             s.keep_session();
         })
         .build(k)
+        .pl(SESSION_INSET)
         .on_hover_change(|s: &mut App, inside, _| {
             if !inside {
                 s.keep_session();

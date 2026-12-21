@@ -1324,3 +1324,24 @@ fn plan_implement_and_revise_wait_for_a_busy_turn() {
     assert!(last_notice(&state).contains("before changing the plan"));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn the_queue_menu_stays_with_the_conversation_and_offers_what_makes_sense() {
+    let mut state = ViewState::test_default();
+    let menu = |state: &mut ViewState| {
+        open_queue_picker(state);
+        let picker = state.picker.as_ref().expect("a queue");
+        picker.menu("", |_| false)
+    };
+    state.chat.queued_inputs.push_back("first".into());
+    let one = menu(&mut state);
+    assert!(one.about_conversation);
+    assert_eq!(one.rows.len(), 1, "removing it clears the queue");
+    let row = &one.rows[0];
+    assert!(row.can_edit && row.can_remove && !row.can_move);
+
+    state.chat.queued_inputs.push_back("second".into());
+    let two = menu(&mut state);
+    assert_eq!(two.rows.len(), 3);
+    assert!(two.rows[1].can_move && !two.rows[2].can_move);
+}

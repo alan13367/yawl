@@ -177,7 +177,7 @@ fn explain(label: &str) -> &'static str {
         "Maximum active subagents" => "More wait until one finishes.",
         "Default subagent model" => "Used unless a preset names another one.",
         "Subagent request budget" => "Model requests each subagent may make.",
-        "Subagent timeout" => "In seconds.",
+        "Subagent timeout" => "In seconds. 0 means no limit.",
         "Add or update provider" => "Guided sign-in and model discovery.",
         "Add directory" => "Another folder to search for skills.",
         "Reload configuration" => "Read the global and project files again.",

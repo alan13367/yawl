@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::chat::{DiffKind, DiffLine};
 
 use super::theme;
-pub(super) use brief::brief;
+pub(super) use brief::{brief, plain_line, plain_tool, status};
 pub(super) use calls::home_relative;
 use calls::{
     bool_arg, capitalize_label, define_tool_lines, parse_background_output, parse_background_start,

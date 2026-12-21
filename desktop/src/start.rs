@@ -170,7 +170,7 @@ pub(crate) fn setup(s: &App, setup: &Setup, k: &Kit) -> El {
     }
     let open = setup.menu();
     let list = menu::content(s, &open, k).key("setup-menu");
-    content.push(card(k).h(360.0).child(list));
+    content.push(card(k).h(360.0).py(6.0).child(list));
     content.push(menu::footer(&open, k));
     page("setup", &shown.title, content, k)
 }

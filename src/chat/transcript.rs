@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
-use crate::provider::{ImageContent, Message, ReasoningKind, Role};
+use crate::provider::{ImageContent, Message, ReasoningKind, Role, SubagentResult};
 
 use super::search::TranscriptSearch;
 
@@ -45,6 +45,17 @@ pub(crate) enum Entry {
         status: String,
         content: String,
     },
+}
+
+impl From<&SubagentResult> for Entry {
+    fn from(result: &SubagentResult) -> Self {
+        Self::SubagentResult {
+            id: result.id.clone(),
+            name: result.name.clone(),
+            status: result.status.clone(),
+            content: result.content.clone(),
+        }
+    }
 }
 
 pub(crate) enum TranscriptEvent {
@@ -125,14 +136,7 @@ impl Transcript {
                     entries.push(Entry::Notice(message.content.clone()));
                 }
                 Role::User if !message.subagent_results.is_empty() => {
-                    entries.extend(message.subagent_results.iter().map(|result| {
-                        Entry::SubagentResult {
-                            id: result.id.clone(),
-                            name: result.name.clone(),
-                            status: result.status.clone(),
-                            content: result.content.clone(),
-                        }
-                    }));
+                    entries.extend(message.subagent_results.iter().map(Entry::from));
                 }
                 Role::User => entries.push(Entry::User(message.content.clone())),
                 Role::Assistant => {
@@ -536,6 +540,14 @@ impl Transcript {
     pub(crate) fn push_steer(&mut self, content: String) {
         self.mark_progress();
         self.entries.push(Entry::Steer(content));
+        if self.focused {
+            self.selected = Some(self.entries.len() - 1);
+        }
+    }
+
+    pub(crate) fn push_subagent_result(&mut self, result: &SubagentResult) {
+        self.mark_progress();
+        self.entries.push(result.into());
         if self.focused {
             self.selected = Some(self.entries.len() - 1);
         }

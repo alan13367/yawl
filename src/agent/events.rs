@@ -1,4 +1,6 @@
-use crate::provider::{ImageContent, ReasoningKind, StreamNotice, TokenUsage, UsageSummary};
+use crate::provider::{
+    ImageContent, ReasoningKind, StreamNotice, SubagentResult, TokenUsage, UsageSummary,
+};
 
 /// Plan workflow phase of the running turn, so the UI can label it. A
 /// follow-up turn moves to revision or implementation mid-turn.
@@ -60,6 +62,8 @@ pub enum TurnEvent<'a> {
     PlanPhase(Option<PlanPhase>),
     /// Non-fatal problem the user should know about; the turn continues.
     Warning(String),
+    /// The model gets what a background subagent sent back.
+    SubagentResult(&'a SubagentResult),
     /// Print mode is waiting for `active` background subagents to finish.
     WaitingForSubagents {
         active: usize,

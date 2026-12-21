@@ -1,7 +1,7 @@
 //! Agent events as owned values, and what each one changes in a [`Chat`].
 
 use crate::agent::TurnEvent;
-use crate::provider::UsageSummary;
+use crate::provider::{SubagentResult, UsageSummary};
 
 use super::Chat;
 use super::transcript::TranscriptEvent;
@@ -30,6 +30,7 @@ pub(crate) enum Update {
     },
     PlanPhase(Option<crate::agent::PlanPhase>),
     Warning(String),
+    SubagentResult(SubagentResult),
     WaitingForSubagents {
         active: usize,
     },
@@ -98,6 +99,7 @@ impl Update {
             },
             TurnEvent::PlanPhase(phase) => Self::PlanPhase(phase),
             TurnEvent::Warning(text) => Self::Warning(text),
+            TurnEvent::SubagentResult(result) => Self::SubagentResult(result.clone()),
             TurnEvent::WaitingForSubagents { active } => Self::WaitingForSubagents { active },
             TurnEvent::Usage {
                 context_tokens,
@@ -186,6 +188,7 @@ impl Chat {
                 self.transcript.mark_progress();
                 self.activity = "compacting conversation".into();
             }
+            Update::SubagentResult(result) => self.transcript.push_subagent_result(&result),
             Update::WaitingForSubagents { active } => {
                 let noun = if active == 1 { "subagent" } else { "subagents" };
                 self.activity = format!("waiting for {active} {noun}");

@@ -319,6 +319,7 @@ fn render_dashboard(
         },
         accent: accent_color,
         selection: selection_color,
+        detail_rows: 0,
     };
     let cell = |snapshot: &BackgroundSnapshot, field, selected: bool| match field {
         ProcessField::Status => format!(
@@ -335,16 +336,16 @@ fn render_dashboard(
         ProcessField::Elapsed => format_duration(snapshot.elapsed(now)),
         ProcessField::Command => plain_preview(&snapshot.command),
     };
-    let frame = render_table(
+    let table = render_table(
         snapshots,
         selected,
         chrome,
         process_columns,
         cell,
-        columns,
-        rows,
+        |_| Vec::new(),
+        (columns, rows),
     );
-    (frame, HIDDEN_CURSOR)
+    (table.lines, HIDDEN_CURSOR)
 }
 
 #[derive(Clone, Copy)]

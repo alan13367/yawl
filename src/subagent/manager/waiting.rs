@@ -180,6 +180,24 @@ impl SubagentManager {
         Ok(format_snapshots(&snapshots))
     }
 
+    /// Stops a run for the user, whose results the model does not get. Returns
+    /// at once; the run settles on its own.
+    pub(crate) fn stop(&self, id: &str) -> Result<(), String> {
+        let mut state = self.lock();
+        let index = find_index(&state, id)?;
+        let entry = &mut state.entries[index];
+        if !entry.snapshot.status.is_active() {
+            return Ok(());
+        }
+        entry.suppress_delivery = true;
+        let thread = entry.begin_cancel();
+        self.shared.changed.notify_all();
+        if let Some(thread) = thread {
+            crate::cancellation::wake_thread(thread);
+        }
+        Ok(())
+    }
+
     pub(crate) fn list(&self, id: Option<&str>) -> Result<String, String> {
         let state = self.lock();
         if let Some(id) = id {

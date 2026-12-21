@@ -296,20 +296,40 @@ pub(crate) fn content(s: &App, menu: &Menu, k: &Kit) -> El {
 }
 
 /// A menu in place of the composer, under the conversation it asks about.
-pub(crate) fn inline(menu: &Menu, k: &Kit) -> El {
+pub(crate) fn inline(s: &App, menu: &Menu, k: &Kit) -> El {
+    if menu.field.is_some() {
+        let foot = el().w_full().px(16.0).pb(12.0).child(footer(menu, k));
+        let page = col().key("inline-field").w_full();
+        return card(k).child(page.child(content(s, menu, k)).child(foot));
+    }
     let rows = menu.rows.iter().enumerate();
     let rows = rows.map(|(index, row)| choice(row, index, menu.selected == index, k));
     let title = text(menu.title.clone())
         .font(k.ty.body_medium)
         .color(k.c.text_base);
-    card(k).child(
-        col()
-            .w_full()
-            .padding(12.0)
-            .gap(4.0)
-            .child(el().px(10.0).py(4.0).child(title))
-            .children(rows.collect::<Vec<_>>()),
-    )
+    let close = IconButton::new(&glyphs::CLOSE)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label("Close")
+        .on_press(|s: &mut App| s.act(MenuAction::Cancel))
+        .build(k)
+        .key("inline-close");
+    let head = row()
+        .w_full()
+        .items_center()
+        .px(10.0)
+        .py(4.0)
+        .child(title)
+        .child(spacer())
+        .child(close);
+    let list = col()
+        .key(LIST)
+        .w_full()
+        .max_h(LIST_HEIGHT)
+        .scroll(ScrollSpec::default())
+        .children(rows.collect::<Vec<_>>());
+    let page = col().key("inline-rows").w_full().padding(12.0).gap(4.0);
+    card(k).child(page.child(head).child(list))
 }
 
 fn row_key(index: usize) -> String {
@@ -435,7 +455,7 @@ fn value(s: &App, field: &Field, k: &Kit) -> El {
                 .color(k.c.text_base),
         )
         .child(input.key("menu-field"))
-        .child(message(&field.message, k).color(color))
+        .children((!field.message.is_empty()).then(|| message(&field.message, k).color(color)))
 }
 
 pub(crate) fn footer(menu: &Menu, k: &Kit) -> El {
@@ -457,7 +477,7 @@ pub(crate) fn footer(menu: &Menu, k: &Kit) -> El {
         .w_full()
         .gap(8.0)
         .items_center()
-        .child(back)
+        .children(menu.leaves.then_some(back))
         .child(spacer());
     if menu.field.is_some() {
         line = line.child(confirm("Save"));

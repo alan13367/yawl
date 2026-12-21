@@ -1,6 +1,6 @@
 //! Pairing with another device, and giving the window back its control.
 
-use rune::{El, Pixels, SurfaceFit, col, el, row, text};
+use rune::{El, Pixels, SurfaceFit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 use yawl::desktop::{QrCode, Remote};
 
@@ -38,6 +38,23 @@ pub(crate) fn view(s: &App, remote: &Remote, k: &Kit) -> El {
                 .pixels_fit(pixels, SurfaceFit::Fit),
         );
     }
+    let invite = remote.invite.as_ref();
+    let address = match invite {
+        Some(invite) => format!(
+            "Or open http://{} and enter {}.",
+            remote.address, invite.code
+        ),
+        None => remote.address.clone(),
+    };
+    let copy = invite.map(|invite| {
+        let link = invite.link.clone();
+        Button::new("Copy link")
+            .variant(ButtonVariant::Ghost)
+            .help("Copy the link that opens and pairs in one step")
+            .on_press(move |_: &mut App, tx: &mut Tx| tx.copy(link.clone()))
+            .build(k)
+            .key("copy-link")
+    });
     let muted = |content: String| {
         text(content)
             .font(k.ty.ui)
@@ -54,8 +71,9 @@ pub(crate) fn view(s: &App, remote: &Remote, k: &Kit) -> El {
                 .gap(8.0)
                 .child(text(title).font(k.ty.body_medium).color(k.c.text_base))
                 .child(muted(detail.into()))
-                .child(muted(remote.address.clone())),
+                .child(muted(address)),
         )
+        .children(copy)
         .child(
             Button::new(stop)
                 .variant(ButtonVariant::Neutral)

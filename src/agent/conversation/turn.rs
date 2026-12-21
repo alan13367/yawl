@@ -347,7 +347,7 @@ impl Conversation {
         F: FnMut(&str, &Config) -> Result<(Box<dyn provider::Provider>, String), Error>,
     {
         self.recover_history()?;
-        if !self.drain_deferred_subagent_results_into_history()? {
+        if !self.deliver_subagent_results(sink)? {
             return Ok(None);
         }
         self.run_with(TurnRequest::Prompt(None), sink, resolve_provider)
@@ -479,7 +479,7 @@ impl Conversation {
             sink(TurnEvent::PlanPhase(phase));
         }
         if matches!(mode, TurnMode::Goal | TurnMode::PlanImplement) {
-            self.drain_deferred_subagent_results_into_history()?;
+            self.deliver_subagent_results(sink)?;
         }
         if self.enforce_budget(&mut progress.budget, sink)? {
             return Ok(Some(false));
@@ -878,7 +878,12 @@ impl Conversation {
         Ok(accepted)
     }
 
-    fn drain_deferred_subagent_results_into_history(&mut self) -> Result<bool, Error> {
+    /// Moves the results that background subagents sent back into history,
+    /// where the next request reads them. Returns whether there were any.
+    fn deliver_subagent_results(
+        &mut self,
+        sink: &mut dyn FnMut(TurnEvent<'_>),
+    ) -> Result<bool, Error> {
         let manager = self.services.subagents.clone();
         if !manager.has_deferred() {
             return Ok(false);
@@ -891,11 +896,6 @@ impl Conversation {
         let backup = deliveries.clone();
         let mut results = Vec::new();
         for delivery in deliveries {
-            let status = match delivery.outcome {
-                crate::subagent::RunOutcome::Completed => "completed",
-                crate::subagent::RunOutcome::Failed => "failed",
-                crate::subagent::RunOutcome::Interrupted => "interrupted",
-            };
             let content = if delivery.error.is_empty() {
                 delivery.result
             } else if delivery.result.is_empty() {
@@ -906,14 +906,18 @@ impl Conversation {
             results.push(SubagentResult {
                 id: delivery.id.to_string(),
                 name: delivery.name,
-                status: status.into(),
+                status: delivery.outcome.label().into(),
                 run_number: delivery.run_number,
                 content,
             });
         }
+        let shown = results.clone();
         if let Err(error) = self.append_input_message(Message::subagent_results(results)) {
             manager.restore_deferred(backup);
             return Err(error);
+        }
+        for result in &shown {
+            sink(TurnEvent::SubagentResult(result));
         }
         Ok(true)
     }

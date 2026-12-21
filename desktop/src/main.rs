@@ -6,6 +6,7 @@ mod composer;
 mod git;
 mod icons;
 mod menu;
+mod panel;
 mod processes;
 mod projects;
 mod question;
@@ -20,16 +21,15 @@ mod transcript;
 use std::ffi::OsStr;
 use std::path::Path;
 
-use rune::{AppSpec, Chrome, Color, Cx, El, TextStyle, Tx, col, el, row, spacer, text};
+use rune::{AppSpec, Chrome, Color, Cx, El, TextStyle, Tx, col, el, icon, row, spacer, text};
 use rune_kit::shell::{SidebarToggle, SplitView, Toolbar};
-use rune_kit::{
-    Button, ButtonVariant, IconButton, IconButtonVariant, Kit, PaletteSeed, SegmentedControl,
-    glyphs,
-};
+use rune_kit::{IconButton, IconButtonVariant, Kit, PaletteSeed, SegmentedControl, glyphs};
 use yawl::desktop::{Panel, Session, Theme, Workspace};
 
 pub(crate) use app::{App, Page, Stage};
 
+/// The conversation is never narrower.
+const MAIN_MIN_WIDTH: f32 = 400.0;
 /// The widest comfortable line of conversation.
 const COLUMN: f32 = 760.0;
 /// The least contrast an accent color needs.
@@ -40,10 +40,25 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     let mut layer = Vec::new();
     menu::dialogs(s, &k, &mut layer);
     let sidebar = sidebar::view(s, &k, &mut layer);
+    let (beside, instead) = match panel(s, &k) {
+        Some(panel) if panel_fits(s, cx.window_size().0) => (Some(panel), None),
+        panel => (None, panel),
+    };
     let main = match &s.stage {
+        // Without room beside the conversation, the panel takes its place, but
+        // not while the conversation waits for an answer.
+        Stage::Session(session) if instead.is_some() && !asks(session) => {
+            instead.unwrap_or_else(el)
+        }
         Stage::Session(session) => match (s.page, session.git()) {
-            (Page::Changes, Some(git)) => git::view(s, &git, &k, &mut layer),
-            (Page::Settings, _) => settings::view(s, session, &k),
+            (Page::Changes, Some(git)) => {
+                let narrow = cx.layout_with(git::PAGE, |[_, _, width, _]| width < 720.0);
+                git::view(s, &git, narrow.unwrap_or(false), &k, &mut layer)
+            }
+            (Page::Settings, _) => {
+                let narrow = cx.layout_with(settings::PAGE, |[_, _, width, _]| width < 600.0);
+                settings::view(s, session, narrow.unwrap_or(false), &k)
+            }
             _ => conversation(s, session, &k),
         },
         Stage::Empty => start::welcome(s, None, &k),
@@ -55,14 +70,29 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
         .sidebar(&s.sidebar, |s: &mut App| &mut s.sidebar, sidebar)
         .titlebar_inset(cx.titlebar_inset())
         .sidebar_toggle(SidebarToggle::new().in_header())
-        .main_min_width(400.0)
+        .main_min_width(MAIN_MIN_WIDTH)
         .reduced_motion(cx.is_reduced_motion())
         .toolbar_in_panel()
         .toolbar(toolbar(s, &k));
-    if let Some(panel) = panel(s, &k) {
+    if let Some(panel) = beside {
         page = page.inspector(&s.inspector, |s: &mut App| &mut s.inspector, panel);
     }
     rune_kit::root(page.build(&k), layer)
+}
+
+fn asks(session: &Session) -> bool {
+    session.question().is_some() || session.menu().is_some_and(|menu| menu.about_conversation)
+}
+
+/// Whether a window this wide has room for a panel beside the conversation.
+fn panel_fits(s: &App, window: f32) -> bool {
+    let sidebar = if s.sidebar.is_open() {
+        s.sidebar.width()
+    } else {
+        0.0
+    };
+    // The panes have a small frame around them.
+    window - sidebar - s.inspector.width() >= MAIN_MIN_WIDTH + 24.0
 }
 
 /// The theme and accent color of the session, or of the system before there
@@ -149,17 +179,18 @@ fn toolbar(s: &App, k: &Kit) -> Toolbar {
         })
         .build(k);
     let mut bar = Toolbar::new().leading(path).center(pages);
-    let running = session.processes().iter().filter(|it| it.active).count();
-    let helpers = session.subagents().iter().filter(|it| it.active).count();
-    // An open panel leaves no room for the buttons that open one.
-    let room = s.panel.is_none();
-    if running > 0 && room {
-        let label = counted(running, "command", "commands");
-        bar = bar.trailing(panel_button(label, Panel::Processes, k));
-    }
-    if helpers > 0 && room {
-        let label = counted(helpers, "subagent", "subagents");
-        bar = bar.trailing(panel_button(label, Panel::Subagents, k));
+    let commands = session.processes();
+    let running = commands.iter().filter(|it| it.active).count();
+    let helpers = session.subagents();
+    let working = helpers.iter().filter(|it| it.active).count();
+    // They stay while there is something to look back at.
+    for (panel, active, count) in [
+        (Panel::Processes, running, commands.len()),
+        (Panel::Subagents, working, helpers.len()),
+    ] {
+        if count > 0 {
+            bar = bar.trailing(panel_button(s, panel, active, count, k));
+        }
     }
     if session.is_scratch() {
         let folder = session.folder().to_path_buf();
@@ -186,17 +217,41 @@ fn toolbar(s: &App, k: &Kit) -> Toolbar {
     )
 }
 
-fn counted(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
-}
-
-fn panel_button(label: String, panel: Panel, k: &Kit) -> El {
-    let key = format!("show-{panel:?}");
-    Button::new(label)
-        .variant(ButtonVariant::Neutral)
-        .on_press(move |s: &mut App| s.show(panel))
-        .build(k)
-        .key(key)
+/// Opens and closes a panel. It counts what is at work, or else what is there.
+fn panel_button(s: &App, panel: Panel, active: usize, count: usize, k: &Kit) -> El {
+    let (glyph, one, many, busy) = match panel {
+        Panel::Processes => (&icons::TERMINAL, "command", "commands", "running"),
+        _ => (&icons::HELPER, "subagent", "subagents", "working"),
+    };
+    let noun = if count == 1 { one } else { many };
+    let help = if active > 0 {
+        format!("{active} of {count} {noun} {busy}")
+    } else {
+        format!("{count} finished {noun}")
+    };
+    let (ink, shown) = if active > 0 {
+        (k.c.text_accent, active)
+    } else {
+        (k.c.text_muted, count)
+    };
+    let button = row()
+        .key(format!("show-{panel:?}"))
+        .h(28.0)
+        .items_center()
+        .gap(5.0)
+        .px(8.0)
+        .radius(k.radius.md)
+        .hover_fill(k.c.hover)
+        .label(help.clone())
+        .help(help)
+        .on_press(move |s: &mut App, _: &mut Tx| s.show(panel))
+        .child(icon(glyph, 15.0).color(ink))
+        .child(text(shown.to_string()).font(k.ty.ui_medium).color(ink));
+    if s.panel == Some(panel) && s.page == Page::Chat {
+        button.fill(k.c.pressed)
+    } else {
+        button
+    }
 }
 
 fn conversation(s: &App, session: &Session, k: &Kit) -> El {
@@ -216,7 +271,7 @@ fn conversation(s: &App, session: &Session, k: &Kit) -> El {
         }
     }
     if let Some(menu) = session.menu().filter(|menu| menu.about_conversation) {
-        return page.child(centered(menu::inline(&menu, k)).key("handoff"));
+        return page.child(centered(menu::inline(s, &menu, k)).key("inline-menu"));
     }
     page.child(match session.question() {
         Some(question) => centered(question::view(s, &question, k)).key("question"),
@@ -302,6 +357,9 @@ fn panel(s: &App, k: &Kit) -> Option<El> {
     let Stage::Session(session) = &s.stage else {
         return None;
     };
+    if s.page != Page::Chat {
+        return None;
+    }
     Some(match s.panel? {
         Panel::Settings => return None,
         Panel::Processes => {
@@ -313,10 +371,7 @@ fn panel(s: &App, k: &Kit) -> Option<El> {
         }
         Panel::Subagents => {
             let all = session.subagents();
-            let id = s.open_subagent.as_deref();
-            let open = all.iter().find(|subagent| Some(subagent.id.as_str()) == id);
-            let log = open.and_then(|subagent| session.subagent_log(&subagent.id));
-            subagents::view(s, &all, open.zip(log.as_ref()), k)
+            subagents::view(s, &all, k)
         }
     })
 }
@@ -407,4 +462,19 @@ fn main() {
         // Quitting ends the process without dropping its state.
         .on_quit(|s: &mut App, _| s.quit())
         .run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panel_only_goes_beside_the_conversation_with_room_for_both() {
+        let mut app = App::new(None);
+        assert!(panel_fits(&app, 1180.0));
+        assert!(!panel_fits(&app, 760.0));
+        app.sidebar.set_open(false);
+        assert!(panel_fits(&app, 900.0), "the closed sidebar leaves room");
+        assert!(!panel_fits(&app, 640.0));
+    }
 }

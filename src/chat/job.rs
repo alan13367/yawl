@@ -440,8 +440,8 @@ fn settle(chat: &mut Chat, agent: &Agent, outcome: Outcome, canceled: bool, sett
                     .notices
                     .push(format!("Subagent result follow-up failed: {error}")),
             }
-            chat.transcript = Transcript::from_messages(agent.messages());
-            settled.rebuilt = true;
+            // The results and the reply are shown already, as in any turn.
+            chat.transcript.finish_streaming_response();
             settled.announce = true;
             chat.turn_started = None;
         }
@@ -554,6 +554,40 @@ mod tests {
         for root in roots {
             let _ = std::fs::remove_dir_all(root);
         }
+    }
+
+    #[test]
+    fn subagent_results_show_before_the_reply_and_leave_the_rest_alone() {
+        let root = unique_temp_dir("deferred-results");
+        let listener = listener();
+        let agent = agent_at(&root, &listener);
+        let outcome = crate::subagent::RunOutcome::Completed;
+        let manager = agent.subagents();
+        manager.push_test_deferred(1, "scout", outcome, "found it");
+        let mut chat = Chat::from_agent(&agent);
+        chat.transcript.notice("Said before.".into());
+        let job = RunningJob::start(agent, Job::Deferred, &mut chat, None).expect("a job");
+
+        let (mut stream, request) = accept(&listener);
+        assert!(request.contains("found it"), "{request}");
+        job.sync(&mut chat);
+        let result = Entry::SubagentResult {
+            id: "sa-1".into(),
+            name: "scout".into(),
+            status: "completed".into(),
+            content: "found it".into(),
+        };
+        let mut shown = vec![Entry::Notice("Said before.".into()), result];
+        assert_eq!(chat.transcript.entries(), shown, "while the model reads it");
+
+        write_completion(&mut stream, "Thanks").expect("response");
+        let (agent, settled) = job.finish(&mut chat).expect("the job settles");
+        shown.push(Entry::Assistant("Thanks".into()));
+        assert_eq!(chat.transcript.entries(), shown);
+        assert!(settled.announce && settled.notices.is_empty());
+        let replayed = Transcript::from_messages(agent.messages());
+        assert_eq!(replayed.entries(), &shown[1..], "a resumed session agrees");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

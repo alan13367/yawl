@@ -19,11 +19,13 @@ fn queue_picker(state: &ViewState, selected: usize) -> Option<Picker> {
             action: PickerAction::SendQueued(index),
         })
         .collect::<Vec<_>>();
-    items.push(PickerItem {
-        label: "Clear all queued messages".into(),
-        description: format!("Remove all {} pending", state.chat.queued_inputs.len()),
-        action: PickerAction::ClearQueued,
-    });
+    if items.len() > 1 {
+        items.push(PickerItem {
+            label: "Clear all queued messages".into(),
+            description: format!("Remove all {} pending", items.len()),
+            action: PickerAction::ClearQueued,
+        });
+    }
     Some(Picker {
         title: "Queued messages".into(),
         hint: "↑/↓ select  K/J reorder  e edit  d delete  Enter send now".into(),

@@ -15,6 +15,7 @@ use yawl::desktop::{
 use crate::git::Review;
 use crate::projects::Projects;
 use crate::settings::Fields;
+use crate::subagents::Helpers;
 use crate::timeline::Timeline;
 use crate::{menu, transcript};
 
@@ -49,7 +50,7 @@ pub(crate) struct App {
     /// The panel beside the conversation, unless Git is open.
     pub(crate) panel: Option<Panel>,
     pub(crate) open_process: Option<String>,
-    pub(crate) open_subagent: Option<String>,
+    pub(crate) helpers: Helpers,
     pub(crate) draft: TextEdit,
     /// The search text or the value typed in the open menu.
     pub(crate) menu_text: TextEdit,
@@ -62,7 +63,6 @@ pub(crate) struct App {
     /// The next message asks for a plan instead of changes.
     pub(crate) plan: bool,
     pub(crate) timeline: Timeline,
-    pub(crate) subagent_message: TextEdit,
     /// Items the user opened or closed, against their usual state.
     pub(crate) toggled: HashSet<String>,
     pub(crate) pairing: Option<(QrCode, Pixels)>,
@@ -90,7 +90,7 @@ impl App {
             inspector: PaneState::new(440.0).range(300.0, 900.0).collapsed(),
             panel: None,
             open_process: None,
-            open_subagent: None,
+            helpers: Helpers::default(),
             draft: focused(String::new()),
             menu_text: TextEdit::default(),
             answer: TextEdit::default(),
@@ -100,7 +100,6 @@ impl App {
             settings: Fields::default(),
             plan: false,
             timeline: Timeline::default(),
-            subagent_message: TextEdit::default(),
             toggled: HashSet::new(),
             pairing: None,
             images: None,
@@ -233,7 +232,8 @@ impl App {
             }
             Some(panel) => {
                 self.panel = Some(panel);
-                (self.open_process, self.open_subagent) = (None, None);
+                self.open_process = None;
+                self.helpers.close();
             }
             None => {}
         }
@@ -261,7 +261,14 @@ impl App {
             None => {}
         }
         self.git_was_open = git.is_some();
-        let open = self.panel.is_some();
+        if self.shown.0 != session.id() {
+            // Its subagents and commands are not this session's.
+            self.panel = None;
+            self.open_process = None;
+            self.helpers = Helpers::default();
+        }
+        // It belongs to the conversation, and the other pages need the room.
+        let open = self.panel.is_some() && self.page == Page::Chat;
         if self.inspector.is_open() != open {
             self.inspector.set_open(open);
         }
@@ -281,8 +288,10 @@ impl App {
             self.pictures.borrow_mut().clear();
         }
         self.shown = (session.id().to_string(), count);
-        self.timeline.update(session, &self.toggled);
-        let code = session.remote().and_then(|remote| remote.code);
+        self.timeline.update(&**session, &self.toggled);
+        self.helpers.follow(session, &self.toggled);
+        let invite = session.remote().and_then(|remote| remote.invite);
+        let code = invite.map(|invite| invite.qr);
         if code.as_ref() != self.pairing.as_ref().map(|(code, _)| code) {
             self.pairing = code.map(|code| {
                 let pixels = crate::remote::pixels(&code);
@@ -344,13 +353,37 @@ impl App {
             self.command("/settings");
         } else if key.is_command('m') && key.mods.shift {
             self.command("/model");
+        } else if key.key == Key::Escape && self.leave_git_choice() {
+            return true;
         } else if key.key == Key::Escape && self.page == Page::Settings {
             self.show_page(Page::Chat);
         } else if key.key == Key::Escape {
-            return self.session().is_some_and(Session::stop);
+            if self.session().is_some_and(Session::stop) {
+                return true;
+            }
+            let open = self.panel.is_some() && self.page == Page::Chat;
+            if open {
+                self.close_panel();
+            }
+            return open;
         } else {
             return crate::question::key(self, key);
         }
+        true
+    }
+
+    /// Leaves a question or the branches on the Changes page.
+    pub(crate) fn leave_git_choice(&mut self) -> bool {
+        let git = match &self.stage {
+            Stage::Session(session) if self.page == Page::Changes => session.git(),
+            _ => None,
+        };
+        let action = match git {
+            Some(git) if git.confirm.is_some() => GitAction::Keep,
+            Some(git) if git.branches.is_some() => GitAction::HideBranches,
+            _ => return false,
+        };
+        self.git(action);
         true
     }
 
@@ -426,8 +459,9 @@ impl App {
             self.toggled.insert(key.to_string());
         }
         if let Stage::Session(session) = &self.stage {
-            self.timeline.update(session, &self.toggled);
+            self.timeline.update(&**session, &self.toggled);
         }
+        self.helpers.lay_out(&self.toggled);
     }
 
     pub(crate) fn send(&mut self, tx: &mut Tx) {
@@ -535,7 +569,12 @@ impl App {
 
     // Panels.
 
+    /// Opens a panel, or closes it if it is what is open.
     pub(crate) fn show(&mut self, panel: Panel) {
+        if self.panel == Some(panel) && self.page == Page::Chat {
+            return self.close_panel();
+        }
+        self.show_page(Page::Chat);
         self.command(match panel {
             Panel::Processes => "/ps",
             Panel::Subagents => "/subagents",
@@ -586,6 +625,8 @@ impl App {
             GitAction::CreateBranch(_) | GitAction::SwitchBranch(_) | GitAction::HideBranches
         ) {
             self.git.branch = TextEdit::default();
+        } else if action == GitAction::ShowBranches {
+            self.git.branch = focused(String::new());
         }
         if let Some(session) = self.session() {
             session.set_git_message(&message);
@@ -596,7 +637,8 @@ impl App {
 
     pub(crate) fn close_panel(&mut self) {
         self.panel = None;
-        (self.open_process, self.open_subagent) = (None, None);
+        self.open_process = None;
+        self.helpers.close();
         self.draft.focused = true;
     }
 
@@ -615,28 +657,6 @@ impl App {
     pub(crate) fn remove_process(&mut self, id: &str) {
         if let Some(session) = self.session() {
             session.remove_process(id);
-        }
-    }
-
-    pub(crate) fn stop_subagent(&mut self, id: &str) {
-        if let Some(session) = self.session() {
-            session.stop_subagent(id);
-        }
-    }
-
-    /// Sends the typed message to the open subagent, or queues it for `later`.
-    pub(crate) fn message_subagent(&mut self, later: bool) {
-        let message = self.subagent_message.text.clone();
-        self.subagent_message = focused(String::new());
-        let id = self.open_subagent.clone();
-        if let (Some(id), Some(session)) = (id, self.session())
-            && !message.trim().is_empty()
-        {
-            if later {
-                session.message_subagent_later(&id, &message);
-            } else {
-                session.message_subagent(&id, &message);
-            }
         }
     }
 }

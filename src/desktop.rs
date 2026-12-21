@@ -14,7 +14,7 @@ use crate::config::Config;
 use crate::project_trust;
 use crate::tui::TrustAnswer;
 
-pub use crate::tui::{Session, Setup};
+pub use crate::tui::{Session, Setup, SubagentLog};
 pub use types::*;
 
 #[cfg(unix)]
@@ -1074,6 +1074,19 @@ mod tests {
         assert_eq!(session.completions()[0].label, "/reasoning");
         assert!(session.key(DraftKey::Tab));
         assert_eq!(session.draft().0.trim_end(), "/reasoning");
+
+        session.set_draft("/pl", 3);
+        assert!(session.key(DraftKey::Escape), "it closes the completions");
+        assert!(session.completions().is_empty());
+        assert_eq!(session.draft().0, "/pl");
+        session.poll();
+        assert!(session.completions().is_empty(), "they stay closed");
+        assert!(
+            !session.key(DraftKey::Escape),
+            "there is nothing left to do"
+        );
+        session.set_draft("/pla", 4);
+        assert_eq!(session.completions()[0].label, "/plan");
         drop(session);
         let _ = std::fs::remove_dir_all(root);
     }

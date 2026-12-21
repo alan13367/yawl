@@ -234,7 +234,8 @@ impl<R: Read> Read for RemoteInput<R> {
 /// pairing link until one has control.
 pub(super) struct Pairing {
     pub(super) snapshot: Snapshot,
-    pub(super) link: Option<crate::desktop::QrCode>,
+    /// What another device needs, until one has control.
+    pub(super) invite: Option<crate::desktop::Invite>,
 }
 
 impl Remote {
@@ -242,21 +243,23 @@ impl Remote {
     pub(super) fn pairing(&self) -> Option<Pairing> {
         let snapshot = self.hub.snapshot();
         snapshot.address?;
-        let link = self
+        let invite = self
             .hub
             .pairing()
             .filter(|_| !snapshot.controlled)
             .and_then(|(address, code)| {
-                let code = qr::QrCode::encode(pairing_link(address, &code).as_bytes())?;
-                let size = code.size();
-                Some(crate::desktop::QrCode {
-                    size,
-                    dark: (0..size * size)
-                        .map(|index| code.dark(index % size, index / size))
-                        .collect(),
+                let link = pairing_link(address, &code);
+                let qr = qr::QrCode::encode(link.as_bytes())?;
+                let size = qr.size();
+                let dark = (0..size * size).map(|index| qr.dark(index % size, index / size));
+                let dark = dark.collect();
+                Some(crate::desktop::Invite {
+                    link,
+                    code,
+                    qr: crate::desktop::QrCode { size, dark },
                 })
             });
-        Some(Pairing { snapshot, link })
+        Some(Pairing { snapshot, invite })
     }
 }
 
@@ -346,6 +349,9 @@ fn pairing_link(address: SocketAddr, code: &str) -> String {
     format!("http://{address}/#{code}")
 }
 
+/// How the notice with the pairing code starts.
+pub(super) const LISTENING: &str = "Remote control is listening at";
+
 fn listening_notice(address: SocketAddr, code: &str, copied: bool) -> String {
     let link = pairing_link(address, code);
     let qr = qr::QrCode::encode(link.as_bytes())
@@ -357,7 +363,7 @@ fn listening_notice(address: SocketAddr, code: &str, copied: bool) -> String {
         ""
     };
     format!(
-        "Remote control is listening at http://{address}\n\n\
+        "{LISTENING} http://{address}\n\n\
          Scan the code to open it and pair automatically, or open the address on a device in \
          your tailnet and enter pairing code **{code}**.{clipboard}\n\n{qr}\
          The device takes control when it connects; press `Ctrl+C` in this terminal to take it \

@@ -10,5 +10,5 @@ pub(crate) use presets::AgentPreset;
 pub(crate) use types::{LiveTool, SubagentId};
 pub(crate) use types::{
     QueuedSubagentMessage, RunOrigin, RunOutcome, SubagentSnapshot, SubagentStatus,
-    SubagentTranscriptItem, sanitize_preview,
+    SubagentTranscriptItem, sanitize_preview, summary_line,
 };

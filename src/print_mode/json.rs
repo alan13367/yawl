@@ -111,7 +111,8 @@ pub(super) fn event(
             "context_window": context_window,
             "request": usage(request_usage),
         }),
-        TurnEvent::ToolPreparing { .. }
+        TurnEvent::SubagentResult(_)
+        | TurnEvent::ToolPreparing { .. }
         | TurnEvent::SteerAccepted { .. }
         | TurnEvent::PlanPhase(_) => return None,
     })

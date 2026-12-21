@@ -330,7 +330,7 @@ pub(super) fn field(field: ConnectEditField, initial: String) -> PickerField {
         ConnectEditField::Endpoint => PickerField::new(
             target,
             "API base URL",
-            "The OpenAI-compatible endpoint, usually ending in /v1",
+            "Where the API is. OpenAI-compatible ones usually end in /v1",
             initial,
         )
         .placeholder("http://localhost:8000/v1"),

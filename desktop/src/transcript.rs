@@ -13,8 +13,8 @@ use rune_kit::{
 };
 use yawl::desktop::{Brief, Entry, Line, Session, Tone, Tool, ToolKind, ToolStatus};
 
-use crate::timeline::{Change, Changes, Row, Work};
-use crate::{App, COLUMN, Stage, card, icons};
+use crate::timeline::{Change, Changes, Row, Talk, Timeline, Work};
+use crate::{App, COLUMN, Stage, card, icons, subagents};
 
 pub(crate) const SCROLL: &str = "transcript";
 /// Output shown in an opened item. The rest is in the saved session.
@@ -26,24 +26,66 @@ const PICTURE: f32 = 420.0;
 const ICON: f32 = 15.0;
 /// Files named under an answer before the rest are only counted.
 const FILES_SHOWN: usize = 8;
+/// A task for a subagent that is longer starts out closed.
+const LONG_TASK: usize = 700;
 
 pub(crate) fn view(s: &App, session: &Session, k: &Kit) -> El {
     if s.timeline.rows.is_empty() {
         return empty(session, k);
     }
+    let count = s.timeline.rows.len();
+    rows(SCROLL, "", count, main_conversation, k)
+}
+
+/// A conversation with how its items are laid out.
+pub(crate) struct Conversation<'a> {
+    pub(crate) talk: &'a dyn Talk,
+    pub(crate) timeline: &'a Timeline,
+    /// The space at its sides.
+    pub(crate) margin: f32,
+    /// The item that a search found.
+    pub(crate) found: Option<usize>,
+}
+
+fn main_conversation(s: &App) -> Option<Conversation<'_>> {
+    let Stage::Session(session) = &s.stage else {
+        return None;
+    };
+    Some(Conversation {
+        talk: &**session,
+        timeline: &s.timeline,
+        margin: 24.0,
+        found: session.search_hit().map(|(index, ..)| index),
+    })
+}
+
+/// The scrolling rows of the conversation that `find` gives, which only exist
+/// near the screen. `name` tells apart the ones that take the same place.
+pub(crate) fn rows(
+    scroll: &'static str,
+    name: &str,
+    count: usize,
+    find: fn(&App) -> Option<Conversation<'_>>,
+    k: &Kit,
+) -> El {
     let kit = k.clone();
     let rows = col()
-        .key("rows")
+        .key(format!("rows-{name}"))
         .w_full()
         .growth(GrowthSpec::default())
         .virtual_rows(
-            s.timeline.rows.len(),
+            count,
             44.0,
-            |s: &App, index| key(s.timeline.rows.get(index)).into(),
-            move |s: &App, index| shown(s, index, &kit),
+            move |s: &App, index| {
+                let row = find(s).map(|it| key(it.timeline.rows.get(index)));
+                row.unwrap_or_default().into()
+            },
+            move |s: &App, index| {
+                find(s).map_or_else(el, |conversation| shown(s, &conversation, index, &kit))
+            },
         );
     col()
-        .key(SCROLL)
+        .key(scroll)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -152,13 +194,16 @@ fn empty(session: &Session, k: &Kit) -> El {
     )
 }
 
-fn shown(s: &App, index: usize, k: &Kit) -> El {
-    let Stage::Session(session) = &s.stage else {
-        return el();
-    };
-    let (spacing, content, item) = match s.timeline.rows.get(index) {
+fn shown(s: &App, conversation: &Conversation<'_>, index: usize, k: &Kit) -> El {
+    let Conversation {
+        talk,
+        timeline,
+        margin,
+        found,
+    } = *conversation;
+    let (spacing, content, item) = match timeline.rows.get(index) {
         Some(Row::Item(index)) => {
-            let Some(entry) = session.entry(*index) else {
+            let Some(entry) = talk.entry(*index) else {
                 return el();
             };
             let spacing = match entry {
@@ -166,23 +211,24 @@ fn shown(s: &App, index: usize, k: &Kit) -> El {
                 Entry::Reasoning { .. } => 2.0,
                 _ => 8.0,
             };
-            let content = self::entry(s, &index.to_string(), entry, k);
+            let content = self::entry(s, &timeline.place(*index), entry, k);
             (spacing, content, Some(*index))
         }
         Some(Row::Step(index)) => {
-            let Some(entry) = session.entry(*index) else {
+            let Some(entry) = talk.entry(*index) else {
                 return el();
             };
-            (0.0, step(s, *index, entry, k), Some(*index))
+            let place = timeline.place(*index);
+            (0.0, step(s, &place, entry, k), Some(*index))
         }
         Some(Row::Work(work)) => (4.0, work_head(work, k), None),
         Some(Row::Changes(changes)) => (6.0, changed(changes, k), None),
-        Some(Row::Live) => (8.0, live(session, k), None),
+        Some(Row::Live) => (8.0, live(talk, k), None),
         None => return el(),
     };
     let streams = item.is_some_and(|item| {
         matches!(
-            session.entry(item),
+            talk.entry(item),
             Some(
                 Entry::Assistant {
                     streaming: true,
@@ -194,10 +240,8 @@ fn shown(s: &App, index: usize, k: &Kit) -> El {
             )
         )
     });
-    let last = index + 1 == s.timeline.rows.len();
-    let found = session
-        .search_hit()
-        .is_some_and(|(hit, ..)| Some(hit) == item);
+    let last = index + 1 == timeline.rows.len();
+    let found = found.is_some() && found == item;
     let mut column = col().w_full().max_w(COLUMN).child(content);
     if found {
         column = column.radius(k.radius.md).border(1.0, k.c.text_accent);
@@ -205,7 +249,7 @@ fn shown(s: &App, index: usize, k: &Kit) -> El {
     let row = row()
         .w_full()
         .justify_center()
-        .px(24.0)
+        .px(margin)
         .py(spacing)
         .pb(if last { 28.0 } else { spacing })
         .child(column);
@@ -271,17 +315,16 @@ fn chevron(open: bool) -> &'static Icon {
 }
 
 /// One step of a turn, on a line that ties the steps together.
-fn step(s: &App, index: usize, entry: Entry, k: &Kit) -> El {
-    let place = index.to_string();
+fn step(s: &App, place: &str, entry: Entry, k: &Kit) -> El {
     let content = match entry {
         // Said on the way, so it must not look like the answer.
         Entry::Assistant { text, streaming } => {
             el().w_full()
                 .px(8.0)
                 .py(6.0)
-                .child(markdown(&text, &place, streaming, &quiet(k)))
+                .child(markdown(&text, place, streaming, &quiet(k)))
         }
-        entry => self::entry(s, &place, entry, k),
+        entry => self::entry(s, place, entry, k),
     };
     el().w_full().pl(5.0).child(
         el().w_full()
@@ -301,12 +344,9 @@ fn quiet(k: &Kit) -> Kit {
     quiet
 }
 
-fn live(session: &Session, k: &Kit) -> El {
-    let activity = match session.activity() {
-        activity if activity.is_empty() => "Working".to_string(),
-        activity => activity,
-    };
-    let time = session.turn_time().map(clock).unwrap_or_default();
+fn live(talk: &dyn Talk, k: &Kit) -> El {
+    let activity = talk.activity();
+    let time = talk.time().map(clock).unwrap_or_default();
     row()
         .w_full()
         .min_w(0.0)
@@ -503,8 +543,39 @@ pub(crate) fn entry(s: &App, place: &str, entry: Entry, k: &Kit) -> El {
                     .child(markdown(&text, place, streaming, &quiet(k)))
             })
         }
+        Entry::Instruction(task) => {
+            // Long ones open at a click, so the work is not pushed away.
+            let opens = task.len() <= LONG_TASK;
+            let first = task.lines().find(|line| !line.trim().is_empty());
+            let line = Headline {
+                glyph: &icons::CHAT,
+                verb: "From the main agent",
+                target: match first {
+                    Some(first) if !opens => first.trim_start_matches(['#', ' ']).to_string(),
+                    _ => String::new(),
+                },
+                mono: false,
+                busy: false,
+                failed: false,
+                extra: Vec::new(),
+            };
+            fold(s, place, line, opens, k, || {
+                el().w_full()
+                    .px(12.0)
+                    .py(9.0)
+                    .radius(k.radius.lg)
+                    .fill(k.c.layer_01)
+                    .border(1.0, k.c.border_muted)
+                    .child(markdown(&task, place, false, &quiet(k)))
+            })
+        }
         Entry::Tool(tool) => call(s, place, tool, k),
-        Entry::Subagent { name, status, text } => {
+        Entry::Subagent {
+            id,
+            name,
+            status,
+            text,
+        } => {
             let line = Headline {
                 glyph: &icons::HELPER,
                 verb: "Subagent",
@@ -512,7 +583,7 @@ pub(crate) fn entry(s: &App, place: &str, entry: Entry, k: &Kit) -> El {
                 mono: false,
                 busy: false,
                 failed: false,
-                extra: Vec::new(),
+                extra: id.map(|id| open_subagent(id, k)).into_iter().collect(),
             };
             fold(s, place, line, false, k, || {
                 el().w_full()
@@ -565,6 +636,18 @@ fn glyph(kind: ToolKind) -> &'static Icon {
     }
 }
 
+/// Leads from a call to the log of the subagent it is about.
+fn open_subagent(id: String, k: &Kit) -> El {
+    let key = format!("open-{id}");
+    Button::new("Open")
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .help(format!("Show what this subagent does ({id})"))
+        .on_press(move |s: &mut App| s.open_subagent(&id))
+        .build(k)
+        .key(key)
+}
+
 fn call(s: &App, place: &str, tool: Tool, k: &Kit) -> El {
     let Brief {
         kind,
@@ -582,6 +665,7 @@ fn call(s: &App, place: &str, tool: Tool, k: &Kit) -> El {
                 .color(k.c.text_faint),
         );
     }
+    extra.extend(tool.subagent.map(|id| open_subagent(id, k)));
     let line = Headline {
         glyph: glyph(kind),
         verb,
@@ -658,6 +742,12 @@ fn fold(
     k: &Kit,
     content: impl FnOnce() -> El,
 ) -> El {
+    // Only a subagent's items are named after it.
+    let scroll = if place.contains('/') {
+        subagents::SCROLL
+    } else {
+        SCROLL
+    };
     let key = place.to_string();
     let open = s.toggled.contains(place) != opens;
     let lead = if line.busy {
@@ -694,8 +784,8 @@ fn fold(
             }
             // Scrolls only when too little of it would show.
             tx.instant();
-            tx.release_stick_bottom(SCROLL);
-            tx.scroll_into_view_in(SCROLL, reveals.clone());
+            tx.release_stick_bottom(scroll);
+            tx.scroll_into_view_in(scroll, reveals.clone());
             s.toggle(&key);
         })
         .child(el().size(16.0, 16.0).center().child(lead))

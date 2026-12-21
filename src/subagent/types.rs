@@ -13,6 +13,8 @@ pub(crate) const MAX_TRANSCRIPT_TEXT_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_LIVE_TEXT_BYTES: usize = 128 * 1024;
 pub(crate) const MAX_FINAL_RESULT_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_TRANSCRIPT_ITEMS: usize = 512;
+/// Tasks and outcomes shown on one line are at most this long.
+const MAX_SUMMARY_BYTES: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct SubagentId(String);
@@ -77,6 +79,16 @@ pub(crate) enum RunOutcome {
     Interrupted,
 }
 
+impl RunOutcome {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SubagentTranscriptItem {
     User {
@@ -112,8 +124,6 @@ pub(crate) struct QueuedSubagentMessage {
 pub(crate) struct LiveTool {
     pub(crate) name: String,
     pub(crate) arguments: String,
-    pub(crate) output: String,
-    pub(crate) is_error: bool,
     pub(crate) started: Instant,
 }
 
@@ -124,6 +134,8 @@ pub(crate) struct SubagentSnapshot {
     /// Preset name ("default" for the unrestricted child).
     pub(crate) agent: String,
     pub(crate) initial_prompt: String,
+    /// What the first prompt asks for, on one line.
+    pub(crate) task: String,
     pub(crate) model: String,
     pub(crate) origin: RunOrigin,
     pub(crate) status: SubagentStatus,
@@ -140,17 +152,22 @@ pub(crate) struct SubagentSnapshot {
     /// Usage across the retained lifetime of this child conversation.
     pub(crate) usage: UsageSummary,
     pub(crate) transcript: Vec<Arc<SubagentTranscriptItem>>,
+    /// How many older items left the bounded transcript.
+    pub(crate) dropped_items: usize,
     pub(crate) live_assistant: String,
     pub(crate) live_reasoning: String,
     pub(crate) live_reasoning_kind: Option<ReasoningKind>,
     pub(crate) live_reasoning_started: Option<Instant>,
     /// Set once the reply or a tool call follows the live reasoning.
     pub(crate) live_reasoning_duration: Option<Duration>,
-    pub(crate) current_tool: Option<LiveTool>,
+    /// Shared, so summaries can say what runs without copying its arguments.
+    pub(crate) current_tool: Option<Arc<LiveTool>>,
     pub(crate) queued_messages: Vec<QueuedSubagentMessage>,
     /// Steers waiting for a safe boundary, oldest first.
     pub(crate) pending_steers: Vec<QueuedSubagentMessage>,
     pub(crate) latest_final_result: String,
+    /// How the latest run's answer starts, on one line.
+    pub(crate) result_summary: String,
     pub(crate) error: String,
     pub(crate) completed_turns: u64,
     pub(crate) current_activity: String,
@@ -171,6 +188,7 @@ impl SubagentSnapshot {
             id,
             name,
             agent,
+            task: task_line(&prompt),
             initial_prompt: prompt,
             model,
             origin: RunOrigin::Model,
@@ -185,6 +203,7 @@ impl SubagentSnapshot {
             run_usage: UsageSummary::default(),
             usage: UsageSummary::default(),
             transcript: Vec::new(),
+            dropped_items: 0,
             live_assistant: String::new(),
             live_reasoning: String::new(),
             live_reasoning_kind: None,
@@ -194,6 +213,7 @@ impl SubagentSnapshot {
             queued_messages: Vec::new(),
             pending_steers: Vec::new(),
             latest_final_result: String::new(),
+            result_summary: String::new(),
             error: String::new(),
             completed_turns: 0,
             current_activity: "starting".into(),
@@ -213,6 +233,10 @@ impl SubagentSnapshot {
             self.model.clone(),
             self.context_window,
         );
+        result.task.clone_from(&self.task);
+        result.result_summary.clone_from(&self.result_summary);
+        result.error.clone_from(&self.error);
+        result.current_tool.clone_from(&self.current_tool);
         result.origin = self.origin;
         result.status = self.status;
         result.created_at = self.created_at;
@@ -241,18 +265,42 @@ impl SubagentSnapshot {
             .collect();
         if detail {
             result.transcript.clone_from(&self.transcript);
+            result.dropped_items = self.dropped_items;
             result.live_assistant.clone_from(&self.live_assistant);
             result.live_reasoning.clone_from(&self.live_reasoning);
             result.live_reasoning_kind = self.live_reasoning_kind;
             result.live_reasoning_started = self.live_reasoning_started;
             result.live_reasoning_duration = self.live_reasoning_duration;
-            result.current_tool.clone_from(&self.current_tool);
             result.pending_steers.clone_from(&self.pending_steers);
-            result.error.clone_from(&self.error);
         }
         result
     }
 
+    /// How the latest run ended, or what it is up to until then.
+    pub(crate) fn state(&self) -> &'static str {
+        match self.latest_outcome {
+            Some(outcome) if !self.status.is_active() => outcome.label(),
+            _ => self.status.label(),
+        }
+    }
+
+    pub(crate) fn has_failed(&self) -> bool {
+        match self.latest_outcome {
+            _ if self.status.is_active() => false,
+            Some(outcome) => outcome == RunOutcome::Failed,
+            None => self.status == SubagentStatus::Failed,
+        }
+    }
+
+    /// Percentage of the context window in use.
+    pub(crate) fn context_percent(&self) -> u64 {
+        self.context_tokens
+            .saturating_mul(100)
+            .checked_div(self.context_window)
+            .unwrap_or(0)
+    }
+
+    /// Time the current or latest run took.
     pub(crate) fn elapsed(&self, now: Instant) -> Duration {
         let start = self.started_at.unwrap_or(self.created_at);
         self.settled_at
@@ -264,7 +312,7 @@ impl SubagentSnapshot {
         self.origin = origin;
         self.run_number = run_number;
         self.status = SubagentStatus::Running;
-        self.started_at.get_or_insert_with(Instant::now);
+        self.started_at = Some(Instant::now());
         self.settled_at = None;
         self.error.clear();
         self.latest_outcome = None;
@@ -350,13 +398,11 @@ impl SubagentSnapshot {
                 } else {
                     format!("running {name}")
                 };
-                self.current_tool = Some(LiveTool {
+                self.current_tool = Some(Arc::new(LiveTool {
                     name: sanitize_preview(name, MAX_TRANSCRIPT_TEXT_BYTES),
                     arguments: sanitize_preview(args, MAX_TRANSCRIPT_TEXT_BYTES),
-                    output: String::new(),
-                    is_error: false,
                     started: Instant::now(),
-                });
+                }));
             }
             TurnEvent::ToolEnd {
                 name,
@@ -367,7 +413,7 @@ impl SubagentSnapshot {
                 let arguments = self
                     .current_tool
                     .take()
-                    .map_or_else(String::new, |tool| tool.arguments);
+                    .map_or_else(String::new, |tool| tool.arguments.clone());
                 // Output keeps its line structure; tool cards strip escapes
                 // and control characters per line when they render.
                 self.push_transcript(SubagentTranscriptItem::Tool {
@@ -386,6 +432,7 @@ impl SubagentSnapshot {
             // Children never run plan mode or wait for subagents of their own.
             TurnEvent::PlanHandoff { .. }
             | TurnEvent::PlanPhase(_)
+            | TurnEvent::SubagentResult(_)
             | TurnEvent::WaitingForSubagents { .. } => {}
             TurnEvent::Usage {
                 context_tokens,
@@ -416,6 +463,7 @@ impl SubagentSnapshot {
         self.current_tool = None;
         self.latest_outcome = Some(outcome);
         self.latest_final_result = bounded(result, MAX_FINAL_RESULT_BYTES);
+        self.result_summary = summary_line(result);
         self.error = error.map_or_else(String::new, |text| bounded(text, MAX_ERROR_BYTES));
         self.completed_turns = self.completed_turns.saturating_add(1);
         self.current_activity.clear();
@@ -472,9 +520,52 @@ impl SubagentSnapshot {
         }
         if self.transcript.len() == MAX_TRANSCRIPT_ITEMS {
             self.transcript.remove(0);
+            self.dropped_items += 1;
         }
         self.transcript.push(Arc::new(item));
     }
+}
+
+/// What a prompt asks for: the line under its "Change" heading, which spawn
+/// prompts are told to have, or else its first line that is not a heading.
+fn task_line(prompt: &str) -> String {
+    let mut lines = prompt.lines();
+    let has_change = lines.any(|line| {
+        let title = line.trim_start().strip_prefix('#');
+        title.is_some_and(|title| {
+            let title = title.trim_matches(|it: char| !it.is_alphanumeric());
+            title.eq_ignore_ascii_case("change") || title.eq_ignore_ascii_case("task")
+        })
+    });
+    // `lines` now stands under that heading.
+    let wanted = has_change.then(|| content_line(lines)).flatten();
+    wanted.map_or_else(|| summary_line(prompt), summarized)
+}
+
+/// The first line of Markdown `text` that says something, without its marks.
+pub(crate) fn summary_line(text: &str) -> String {
+    let heading = || text.lines().find(|line| !line.trim().is_empty());
+    let line = content_line(text.lines()).or_else(heading);
+    line.map_or_else(String::new, summarized)
+}
+
+/// The first line that is no heading, fence, or rule.
+fn content_line<'a>(mut lines: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    lines.find(|line| {
+        let line = line.trim_start();
+        !line.starts_with(['#', '`']) && line.contains(char::is_alphanumeric)
+    })
+}
+
+fn summarized(line: &str) -> String {
+    let line = line.trim_start_matches(|it: char| it.is_whitespace() || "#>*-+".contains(it));
+    let line = line.replace("**", "").replace('`', "");
+    let cut = bounded(&line, MAX_SUMMARY_BYTES);
+    let mut summary = sanitize_preview(&cut, MAX_SUMMARY_BYTES);
+    if cut.len() < line.len() {
+        summary.push('…');
+    }
+    summary
 }
 
 pub(crate) fn bounded(text: &str, limit: usize) -> String {
@@ -608,6 +699,7 @@ mod tests {
         }
         snapshot.apply_event(TurnEvent::AssistantDone);
         assert_eq!(snapshot.transcript.len(), MAX_TRANSCRIPT_ITEMS);
+        assert_eq!(snapshot.dropped_items, 11, "indexes stay stable");
     }
 
     #[test]
@@ -772,9 +864,62 @@ mod tests {
         assert_eq!(summary.current_activity, "running shell");
         assert_eq!(summary.requests, 4);
         assert_eq!(summary.run_number, 3);
+        assert_eq!(summary.task, "prompt");
+        let (Some(shown), Some(live)) = (&summary.current_tool, &source.current_tool) else {
+            panic!("summaries say which tool runs");
+        };
+        assert!(Arc::ptr_eq(shown, live), "without copying its arguments");
+
+        source.finish_turn(RunOutcome::Failed, "", Some("HTTP 400"));
+        source.status = SubagentStatus::Failed;
+        assert_eq!(source.display_snapshot(false).error, "HTTP 400");
+    }
+
+    #[test]
+    fn a_task_is_the_change_a_prompt_asks_for() {
+        for (prompt, task) in [
+            ("Check the schema\n\nMore", "Check the schema"),
+            (
+                "# Target\n- src/a.rs\n\n# Change\n\n- Rename `a` to **b**\n\n# Acceptance\nok",
+                "Rename a to b",
+            ),
+            ("## Change:\nMove it", "Move it"),
+            ("# Only a heading", "Only a heading"),
+            ("# Change", "Change"),
+            ("", ""),
+        ] {
+            assert_eq!(task_line(prompt), task, "{prompt:?}");
+        }
+        let long = task_line(&"é".repeat(400));
+        assert!(long.ends_with('…') && long.len() <= MAX_SUMMARY_BYTES + 3);
+        assert_eq!(
+            summary_line("## Report\n```\nThe path is sound."),
+            "The path is sound."
+        );
+    }
+
+    #[test]
+    fn a_settled_run_says_how_it_ended_and_a_new_one_starts_its_own_clock() {
+        let mut snapshot = snapshot();
+        snapshot.begin_turn("task", RunOrigin::Model, 1);
+        assert_eq!(
+            (snapshot.state(), snapshot.has_failed()),
+            ("running", false)
+        );
+        snapshot.started_at = Instant::now().checked_sub(Duration::from_secs(600));
+        snapshot.finish_turn(RunOutcome::Interrupted, "", None);
+        snapshot.status = SubagentStatus::Done;
+        snapshot.settled_at = Some(Instant::now());
+        assert_eq!(
+            (snapshot.state(), snapshot.has_failed()),
+            ("interrupted", false)
+        );
+        assert!(snapshot.elapsed(Instant::now()) >= Duration::from_secs(600));
+
+        snapshot.begin_turn("again", RunOrigin::PrivateUser, 2);
         assert!(
-            summary.current_tool.is_none(),
-            "live tools stay detail-only"
+            snapshot.elapsed(Instant::now()) < Duration::from_secs(60),
+            "time between two runs is not part of the second"
         );
     }
 }

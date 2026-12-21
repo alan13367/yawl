@@ -335,7 +335,10 @@ impl<R: Read> Controller<R> {
     /// Ctrl+C from outside the TUI (SIGINT): stop a dashboard's operation,
     /// otherwise stop subagents and the running turn or clear the editor.
     fn interrupt(&mut self) {
-        if git::handle_interrupt(&mut self.state) || processes::handle_interrupt(&mut self.state) {
+        if git::handle_interrupt(&mut self.state)
+            || processes::handle_interrupt(&mut self.state)
+            || subagents::handle_interrupt(&mut self.state, &mut self.editor)
+        {
             return;
         }
         self.state.subagent_manager.interrupt_all();

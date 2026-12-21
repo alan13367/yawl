@@ -13,6 +13,8 @@ use yawl::desktop::{Control, Session, Setting, SettingChange};
 
 use crate::{App, card, icons};
 
+/// The key of the page.
+pub(crate) const PAGE: &str = "settings";
 const SECTIONS_WIDTH: f32 = 200.0;
 const PAGE_WIDTH: f32 = 680.0;
 const FIELD_WIDTH: f32 = 220.0;
@@ -93,7 +95,8 @@ fn save(s: &mut App, index: usize) {
     s.settings.values.remove(&index);
 }
 
-pub(crate) fn view(s: &App, session: &Session, k: &Kit) -> El {
+/// With little room (`narrow`), the sections are icons alone.
+pub(crate) fn view(s: &App, session: &Session, narrow: bool, k: &Kit) -> El {
     let sections = Session::settings_sections();
     let open = s.settings.section.min(sections.len().saturating_sub(1));
     let names = sections.iter().enumerate().map(|(index, (title, _))| {
@@ -112,8 +115,13 @@ pub(crate) fn view(s: &App, session: &Session, k: &Kit) -> El {
             .px(10.0)
             .radius(k.radius.md)
             .on_press(move |s: &mut App, _: &mut Tx| s.open_settings(index))
-            .child(icon(GLYPHS[index.min(GLYPHS.len() - 1)], 15.0).color(ink))
-            .child(text(*title).font(k.ty.ui_medium).color(ink));
+            .label(*title)
+            .child(icon(GLYPHS[index.min(GLYPHS.len() - 1)], 15.0).color(ink));
+        line = if narrow {
+            line.help(*title)
+        } else {
+            line.child(text(*title).font(k.ty.ui_medium).color(ink))
+        };
         line = if selected {
             line.fill(k.c.pressed)
         } else {
@@ -126,9 +134,9 @@ pub(crate) fn view(s: &App, session: &Session, k: &Kit) -> El {
     let rows = settings
         .iter()
         .enumerate()
-        .map(|(place, (index, setting))| line(s, place == 0, *index, setting, k));
+        .map(|(place, (index, setting))| line(s, place == 0, *index, setting, narrow, k));
     row()
-        .key("settings")
+        .key(PAGE)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -136,7 +144,7 @@ pub(crate) fn view(s: &App, session: &Session, k: &Kit) -> El {
         .child(
             col()
                 .key("settings-sections")
-                .w(SECTIONS_WIDTH)
+                .w(if narrow { 60.0 } else { SECTIONS_WIDTH })
                 .h_full()
                 .gap(2.0)
                 .padding(12.0)
@@ -152,30 +160,37 @@ pub(crate) fn view(s: &App, session: &Session, k: &Kit) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(
-                    row().w_full().justify_center().px(32.0).py(28.0).child(
-                        col()
-                            .w_full()
-                            .max_w(PAGE_WIDTH)
-                            .child(
-                                text(title)
-                                    .font(TextStyle::new(22.0, 600.0).lh(30.0))
-                                    .color(k.c.text_base),
-                            )
-                            .child(
-                                text(format!("{description}."))
-                                    .font(k.ty.ui)
-                                    .color(k.c.text_muted)
-                                    .pb(18.0),
-                            )
-                            .child(
-                                card(k).child(col().w_full().children(rows.collect::<Vec<_>>())),
-                            ),
-                    ),
+                    row()
+                        .w_full()
+                        .justify_center()
+                        .px(if narrow { 16.0 } else { 32.0 })
+                        .py(28.0)
+                        .child(
+                            col()
+                                .w_full()
+                                .max_w(PAGE_WIDTH)
+                                .child(
+                                    text(title)
+                                        .font(TextStyle::new(22.0, 600.0).lh(30.0))
+                                        .color(k.c.text_base),
+                                )
+                                .child(
+                                    text(format!("{description}."))
+                                        .font(k.ty.ui)
+                                        .color(k.c.text_muted)
+                                        .wrap()
+                                        .pb(18.0),
+                                )
+                                .child(
+                                    card(k)
+                                        .child(col().w_full().children(rows.collect::<Vec<_>>())),
+                                ),
+                        ),
                 ),
         )
 }
 
-fn line(s: &App, first: bool, index: usize, setting: &Setting, k: &Kit) -> El {
+fn line(s: &App, first: bool, index: usize, setting: &Setting, narrow: bool, k: &Kit) -> El {
     let mut label = col().grow(1.0).min_w(0.0).gap(2.0).child(
         text(setting.label.clone())
             .font(k.ty.ui_medium)
@@ -203,10 +218,11 @@ fn line(s: &App, first: bool, index: usize, setting: &Setting, k: &Kit) -> El {
         line = line.border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted);
     }
     line.child(label)
-        .child(el().child(control(s, index, setting, k)))
+        .child(el().child(control(s, index, setting, narrow, k)))
 }
 
-fn control(s: &App, index: usize, setting: &Setting, k: &Kit) -> El {
+fn control(s: &App, index: usize, setting: &Setting, narrow: bool, k: &Kit) -> El {
+    let width = if narrow { 150.0 } else { FIELD_WIDTH };
     match &setting.control {
         Control::Switch(on) => Switch::new(*on)
             .key(format!("switch-{index}"))
@@ -216,7 +232,7 @@ fn control(s: &App, index: usize, setting: &Setting, k: &Kit) -> El {
             .build(k),
         Control::Choice { options, selected } => SegmentedControl::new(options, Some(*selected))
             .key(format!("choice-{index}"))
-            .width(Some(FIELD_WIDTH))
+            .width(Some(width))
             .on_pick(move |s: &mut App, picked, _| change(s, index, SettingChange::Pick(picked)))
             .build(k),
         Control::Colors { colors, current } => row()
@@ -236,10 +252,10 @@ fn control(s: &App, index: usize, setting: &Setting, k: &Kit) -> El {
                     .build(k)
                     .key("custom-color"),
             ),
-        Control::Value { secret, .. } => value(s, index, *secret, setting, k),
+        Control::Value { secret, .. } => value(s, index, *secret, setting, width, k),
         Control::Menu(current) => row()
             .key(list_key(index))
-            .max_w(FIELD_WIDTH + 60.0)
+            .max_w(width + 60.0)
             .min_w(0.0)
             .h(30.0)
             .items_center()
@@ -291,7 +307,7 @@ fn swatch(index: usize, color: [u8; 3], current: bool, k: &Kit) -> El {
         )
 }
 
-fn value(s: &App, index: usize, secret: bool, setting: &Setting, k: &Kit) -> El {
+fn value(s: &App, index: usize, secret: bool, setting: &Setting, width: f32, k: &Kit) -> El {
     let Some(edit) = s.settings.typed(index) else {
         return spacer();
     };
@@ -302,7 +318,7 @@ fn value(s: &App, index: usize, secret: bool, setting: &Setting, k: &Kit) -> El 
     let field = input
         .label(setting.label.clone())
         .placeholder(if secret { "Paste a new key" } else { "Not set" })
-        .width(Some(FIELD_WIDTH))
+        .width(Some(width))
         .on_edit(move |s: &mut App| &mut s.settings.values.entry(index).or_default().1)
         .on_submit(move |s: &mut App, _| save(s, index))
         .on_key_preview(move |s: &mut App, event, _| {

@@ -1,14 +1,16 @@
-//! What a call does in parts, for a window that lays them out itself.
+//! What a call did as plain data, for a window that lays it out itself.
+
+use std::time::Instant;
 
 use serde_json::Value;
 
-use super::SubagentLabel;
 use super::calls::{
     arg_ids, bool_arg, display_open, display_path, generic_summary, join_labels, labeled_id,
     string_arg,
 };
+use super::{SubagentLabel, ToolLine};
 use crate::chat::DiffKind;
-use crate::desktop::{Brief, ToolKind, ToolStatus};
+use crate::desktop::{Brief, Line, Tone, Tool, ToolKind, ToolStatus};
 use crate::text::{Tabs, sanitize_line};
 
 /// `target` is at most this long, so a large script stays cheap to lay out.
@@ -144,6 +146,59 @@ fn edited_lines(args: Option<&Value>) -> (usize, usize) {
                 removed + count(DiffKind::Removed),
             )
         })
+}
+
+pub(in crate::tui) fn plain_line(line: ToolLine) -> Line {
+    Line {
+        text: sanitize_line(&line.text, Tabs::Space),
+        tone: match line.tone {
+            super::Tone::Header => Tone::Strong,
+            super::Tone::Output => Tone::Normal,
+            super::Tone::Muted => Tone::Muted,
+            super::Tone::Added => Tone::Added,
+            super::Tone::Removed => Tone::Removed,
+            super::Tone::Error => Tone::Error,
+        },
+    }
+}
+
+/// `running_since` is set while the call runs.
+pub(in crate::tui) fn plain_tool(
+    (name, args, output): (&str, &str, &str),
+    is_error: bool,
+    running_since: Option<Instant>,
+    labels: &[SubagentLabel],
+) -> Tool {
+    let running = running_since.is_some();
+    let lines = super::plain_lines(name, args, output, is_error, running, labels);
+    let mut lines = lines.into_iter().map(plain_line);
+    let title = lines
+        .next()
+        .map_or_else(|| sanitize_line(name, Tabs::Space), |line| line.text);
+    let mut lines = lines
+        .skip_while(|line| line.text.trim().is_empty())
+        .collect::<Vec<_>>();
+    while lines.last().is_some_and(|line| line.text.trim().is_empty()) {
+        lines.pop();
+    }
+    let status = status(running, is_error);
+    Tool {
+        brief: brief(name, args, output, status, labels),
+        title,
+        lines,
+        status,
+        elapsed: running_since.map(|started| started.elapsed()),
+        images: 0,
+        subagent: None,
+    }
+}
+
+pub(in crate::tui) fn status(running: bool, is_error: bool) -> ToolStatus {
+    match (running, is_error) {
+        (true, _) => ToolStatus::Running,
+        (false, true) => ToolStatus::Failed,
+        (false, false) => ToolStatus::Done,
+    }
 }
 
 #[cfg(test)]

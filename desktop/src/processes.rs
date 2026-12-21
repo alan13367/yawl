@@ -1,54 +1,47 @@
 //! The panel of background shell commands: the list, and one open command with its log.
 
-use std::time::Duration;
-
-use rune::{El, ScrollSpec, Tx, col, el, row, spacer, text};
+use rune::{El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use yawl::desktop::Process;
+
+use crate::panel::{self, MARGIN, Mark};
+use crate::transcript::clock;
 
 pub(crate) fn view(
     all: &[yawl::desktop::Process],
     open: Option<(&yawl::desktop::Process, &str)>,
     k: &Kit,
 ) -> El {
-    let body = match open {
-        Some((process, log)) => opened(process, log, k),
-        None => listed(all, k),
+    let page = col().key("processes").w_full().h_full().min_h(0.0);
+    if let Some((process, log)) = open {
+        let back: fn(&mut crate::App) = |s| s.open_process = None;
+        let actions = vec![actions(process, k)];
+        let header = panel::header(&process.name, None, Some(back), actions, k);
+        return page.child(header).child(opened(process, log, k));
+    }
+    let running = all.iter().filter(|process| process.active).count();
+    let note = match (running, all.len()) {
+        (_, 0) => None,
+        (0, count) => Some(count.to_string()),
+        (running, count) => Some(format!("{running} of {count} running")),
     };
-    col().w_full().h_full().child(header(k)).child(body)
-}
-
-fn header(k: &Kit) -> El {
-    row()
-        .key("process-header")
-        .w_full()
-        .items_center()
-        .gap(8.0)
-        .px(16.0)
-        .py(12.0)
-        .child(
-            text("Background commands")
-                .font(k.ty.body_medium)
-                .color(k.c.text_base),
-        )
-        .child(spacer())
-        .child(
-            Button::new("Close")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .on_press(|s: &mut crate::App, _: &mut Tx| s.close_panel())
-                .build(k)
-                .key("close-panel"),
-        )
+    page.child(panel::header(
+        "Background commands",
+        note,
+        None,
+        Vec::new(),
+        k,
+    ))
+    .child(listed(all, k))
 }
 
 fn listed(all: &[Process], k: &Kit) -> El {
     if all.is_empty() {
-        return el().key("process-empty").w_full().grow(1.0).center().child(
-            text("No background commands")
-                .font(k.ty.ui)
-                .color(k.c.text_muted),
+        return panel::empty(
+            "No background commands",
+            "Servers and watchers that the model starts run here.",
+            k,
         );
     }
     col()
@@ -56,8 +49,8 @@ fn listed(all: &[Process], k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(12.0)
-        .py(8.0)
+        .px(8.0)
+        .pb(8.0)
         .gap(2.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
@@ -79,7 +72,7 @@ fn listed_row(process: &Process, k: &Kit) -> El {
         .gap(10.0)
         .px(8.0)
         .py(8.0)
-        .child(dot(process, k))
+        .child(panel::mark(mark_of(process), k))
         .child(
             el().grow(1.0)
                 .min_w(0.0)
@@ -89,15 +82,14 @@ fn listed_row(process: &Process, k: &Kit) -> El {
         .child(actions(process, k))
 }
 
-fn dot(process: &Process, k: &Kit) -> El {
-    let color = if process.active {
-        k.c.text_base
+fn mark_of(process: &Process) -> Mark {
+    if process.active {
+        Mark::Busy
     } else if process.failed {
-        k.c.danger.fg
+        Mark::Failed
     } else {
-        k.c.text_faint
-    };
-    el().size(8.0, 8.0).radius(4.0).fill(color)
+        Mark::Done
+    }
 }
 
 fn name_and_status(process: &Process, k: &Kit) -> El {
@@ -172,24 +164,9 @@ fn opened(process: &Process, log: &str, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(16.0)
-        .py(8.0)
+        .px(MARGIN)
+        .pb(12.0)
         .gap(10.0)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .gap(8.0)
-                .child(back(k))
-                .child(
-                    text(process.name.clone())
-                        .font(k.ty.body_medium)
-                        .color(k.c.text_base)
-                        .truncate()
-                        .shrink(),
-                ),
-        )
         .child(
             text(process.command.clone())
                 .font(k.ty.mono)
@@ -203,26 +180,16 @@ fn opened(process: &Process, log: &str, k: &Kit) -> El {
                 .min_w(0.0)
                 .items_center()
                 .gap(8.0)
+                .child(panel::mark(mark_of(process), k))
                 .child(
                     text(status_line(process))
                         .font(k.ty.small)
                         .color(k.c.text_muted)
                         .truncate()
                         .shrink(),
-                )
-                .child(spacer())
-                .child(actions(process, k)),
+                ),
         )
         .child(log_box(log, k))
-}
-
-fn back(k: &Kit) -> El {
-    Button::new("Back")
-        .variant(ButtonVariant::Ghost)
-        .control_size(ControlSize::Small)
-        .on_press(|s: &mut crate::App, _: &mut Tx| s.open_process = None)
-        .build(k)
-        .key("back-to-list")
 }
 
 fn log_box(log: &str, k: &Kit) -> El {
@@ -261,12 +228,4 @@ fn status_line(process: &Process) -> String {
         parts.push(format!("pid {pid}"));
     }
     parts.join(" · ")
-}
-
-fn clock(elapsed: Duration) -> String {
-    let total = elapsed.as_secs();
-    match total / 60 {
-        0 => format!("{total}s"),
-        minutes => format!("{minutes}m {:02}s", total % 60),
-    }
 }

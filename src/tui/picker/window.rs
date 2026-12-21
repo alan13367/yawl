@@ -26,17 +26,24 @@ impl Picker {
                 multiline: true,
             },
         });
+        let is_queued = |item: &&PickerItem| matches!(item.action, PickerAction::SendQueued(_));
+        let queued = self.items.iter().filter(is_queued).count();
         Menu {
             title: plain(&self.title),
             rows: self
                 .items
                 .iter()
-                .map(|item| row(item, current(&item.action)))
+                .map(|item| {
+                    let mut row = row(item, current(&item.action));
+                    row.can_move &= queued != 1;
+                    row
+                })
                 .collect(),
             selected: self.selected,
             filter: self.filter.as_ref().map(|filter| filter.query.clone()),
             field,
-            about_conversation: super::picker_is_plan_handoff(self),
+            about_conversation: super::picker_is_plan_handoff(self) || queued > 0,
+            leaves: true,
             picks: self.picks(),
             multiple: self
                 .items

@@ -60,22 +60,44 @@ pub(super) struct TableChrome<'a> {
     pub(super) hint: &'a str,
     pub(super) accent: UiColor,
     pub(super) selection: UiColor,
+    /// Lines about the selected item under the table, on screens with room.
+    pub(super) detail_rows: usize,
+}
+
+pub(super) struct Table {
+    pub(super) lines: Vec<String>,
+    pub(super) hits: RowHits,
+}
+
+/// Which screen rows show which items.
+#[derive(Default)]
+pub(super) struct RowHits {
+    first_row: usize,
+    first_item: usize,
+    count: usize,
+}
+
+impl RowHits {
+    pub(super) fn item_at(&self, row: usize) -> Option<usize> {
+        let offset = row.checked_sub(self.first_row)?;
+        (offset < self.count).then_some(self.first_item + offset)
+    }
 }
 
 /// Renders `items` as a selectable table in a centered panel, scrolled so
 /// the `selected` row stays visible. `columns` lays out fields for the
 /// panel's inner width; `cell` fills one field of one item, knowing
-/// whether that item is selected.
+/// whether that item is selected; `detail` writes the lines under the table.
 pub(super) fn render_table<T, F: Copy>(
     items: &[T],
     selected: Option<usize>,
     chrome: TableChrome<'_>,
     columns: impl FnOnce(usize) -> Vec<FieldColumn<F>>,
     mut cell: impl FnMut(&T, F, bool) -> String,
-    screen_columns: usize,
-    screen_rows: usize,
-) -> Vec<String> {
-    let panel = Panel::new(screen_columns, screen_rows, items.len());
+    detail: impl FnOnce(usize) -> Vec<String>,
+    (screen_columns, screen_rows): (usize, usize),
+) -> Table {
+    let panel = Panel::new(screen_columns, screen_rows, items.len(), chrome.detail_rows);
     let capacity = panel.capacity();
     let width = panel.inner_width();
     let start = selected
@@ -102,15 +124,28 @@ pub(super) fn render_table<T, F: Copy>(
             selected: false,
         });
     }
-    panel.render(PanelContent {
+    let mut detail = if panel.detail_rows > 0 {
+        detail(width)
+    } else {
+        Vec::new()
+    };
+    detail.resize(panel.detail_rows, String::new());
+    let hits = RowHits {
+        first_row: panel.first_row(),
+        first_item: start,
+        count: items.len().saturating_sub(start).min(capacity),
+    };
+    let lines = panel.render(PanelContent {
         title: chrome.title,
         summary: &chrome.summary,
         header: &header,
         rows: &rows,
+        detail: &detail,
         hint: chrome.hint,
         accent: chrome.accent,
         selection: chrome.selection,
-    })
+    });
+    Table { lines, hits }
 }
 
 /// Scroll position of a live view whose content keeps growing. While
@@ -267,6 +302,7 @@ pub(super) struct PanelContent<'a> {
     pub(super) summary: &'a str,
     pub(super) header: &'a str,
     pub(super) rows: &'a [PanelRow],
+    pub(super) detail: &'a [String],
     pub(super) hint: &'a str,
     pub(super) accent: UiColor,
     pub(super) selection: UiColor,
@@ -280,10 +316,12 @@ pub(super) struct Panel {
     inner_width: usize,
     visible_rows: usize,
     header_spacing: bool,
+    /// Zero when the screen has no room for them.
+    detail_rows: usize,
 }
 
 impl Panel {
-    pub(super) fn new(columns: usize, rows: usize, item_count: usize) -> Self {
+    pub(super) fn new(columns: usize, rows: usize, item_count: usize, detail_rows: usize) -> Self {
         let columns = columns.max(20);
         let rows = rows.max(8);
         let width = if columns >= 28 {
@@ -296,6 +334,14 @@ impl Panel {
         let outer_margin = usize::from(rows >= chrome_rows + 5) * 4;
         let max_height = rows.saturating_sub(outer_margin);
         let capacity = max_height.saturating_sub(chrome_rows).max(1);
+        // The table comes first: it keeps most of its rows, or all of them.
+        let left = capacity.saturating_sub(detail_rows + 1);
+        let detail_rows = if left >= item_count.clamp(1, 6) {
+            detail_rows
+        } else {
+            0
+        };
+        let capacity = if detail_rows > 0 { left } else { capacity };
         let visible_rows = item_count.max(1).min(capacity);
         Self {
             columns,
@@ -304,7 +350,25 @@ impl Panel {
             inner_width: width.saturating_sub(2),
             visible_rows,
             header_spacing,
+            detail_rows,
         }
+    }
+
+    fn height(&self) -> usize {
+        let detail = match self.detail_rows {
+            0 => 0,
+            rows => rows + 1,
+        };
+        BASE_PANEL_CHROME_ROWS + usize::from(self.header_spacing) + self.visible_rows + detail
+    }
+
+    fn top(&self) -> usize {
+        self.rows.saturating_sub(self.height()) / 2
+    }
+
+    /// The screen row of the first item, under the title and the header.
+    fn first_row(&self) -> usize {
+        self.top() + 4 + usize::from(self.header_spacing)
     }
 
     pub(super) const fn inner_width(&self) -> usize {
@@ -317,8 +381,7 @@ impl Panel {
 
     pub(super) fn render(&self, content: PanelContent<'_>) -> Vec<String> {
         debug_assert_eq!(content.rows.len(), self.visible_rows);
-        let chrome_rows = BASE_PANEL_CHROME_ROWS + usize::from(self.header_spacing);
-        let mut panel = Vec::with_capacity(content.rows.len() + chrome_rows);
+        let mut panel = Vec::with_capacity(self.height());
         panel.push(self.rule('╭', '─', '╮'));
         panel.push(self.bordered(&title_line(
             content.title,
@@ -341,6 +404,10 @@ impl Panel {
             };
             panel.push(self.bordered(&content));
         }
+        if self.detail_rows > 0 {
+            panel.push(self.rule('├', '─', '┤'));
+            panel.extend(content.detail.iter().map(|line| self.bordered(line)));
+        }
         panel.push(self.rule('├', '─', '┤'));
         panel.push(self.bordered(&format!(
             "{}{}\x1b[0m",
@@ -349,7 +416,7 @@ impl Panel {
         )));
         panel.push(self.rule('╰', '─', '╯'));
 
-        let top = self.rows.saturating_sub(panel.len()) / 2;
+        let top = self.top();
         let left = self.columns.saturating_sub(self.width) / 2;
         let mut frame = vec![" ".repeat(self.columns); self.rows];
         for (offset, line) in panel.into_iter().enumerate() {
@@ -394,7 +461,7 @@ mod tests {
 
     #[test]
     fn panel_stays_compact_and_centered_for_one_item() {
-        let panel = Panel::new(80, 24, 1);
+        let panel = Panel::new(80, 24, 1, 0);
         let rows = [PanelRow {
             content: "row".into(),
             selected: true,
@@ -404,6 +471,7 @@ mod tests {
             summary: "1 running",
             header: "HEADER",
             rows: &rows,
+            detail: &[],
             hint: "Esc close",
             accent: UiColor::WHITE,
             selection: UiColor::WHITE,

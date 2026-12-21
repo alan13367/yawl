@@ -89,7 +89,8 @@ impl TextSink {
                 let noun = if active == 1 { "subagent" } else { "subagents" };
                 eprintln!("waiting for {active} {noun}…");
             }
-            TurnEvent::ToolPreparing { .. }
+            TurnEvent::SubagentResult(_)
+            | TurnEvent::ToolPreparing { .. }
             | TurnEvent::ToolStart { .. }
             | TurnEvent::ToolEnd { .. }
             | TurnEvent::Usage { .. } => {}

@@ -1261,6 +1261,37 @@ fn private_cancellation_preserves_an_earlier_model_result() {
 }
 
 #[test]
+fn stopping_for_the_user_returns_at_once_and_keeps_the_result_from_the_model() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let base_url = format!("http://{}/v1", listener.local_addr().expect("address"));
+    let manager = SubagentManager::new("session".into(), 1);
+    let id = manager
+        .spawn(
+            provider_config(base_url),
+            "local:model",
+            None,
+            "a task",
+            None,
+        )
+        .expect("subagent spawn");
+    // The provider never answers, so the run only ends when it is stopped.
+    let (mut stalled, _) = listener.accept().expect("provider connection");
+    read_http_request(&mut stalled).expect("provider request");
+
+    let asked = Instant::now();
+    manager.stop(id.as_str()).expect("a stop");
+    assert!(asked.elapsed() < Duration::from_secs(1), "it must not wait");
+    assert!(manager.wait_all(10), "the run settles on its own");
+    let snapshots = manager.display_snapshots(None).0;
+    assert_eq!(snapshots[0].state(), "interrupted");
+    assert!(!snapshots[0].has_failed());
+    assert!(!manager.has_deferred());
+    manager.stop(id.as_str()).expect("nothing left to stop");
+    assert!(manager.stop("sa-99").is_err());
+    manager.shutdown_and_discard();
+}
+
+#[test]
 fn wait_all_returns_immediately_without_active_subagents() {
     let manager = SubagentManager::new("session".into(), 3);
     assert_eq!(manager.active_count(), 0);

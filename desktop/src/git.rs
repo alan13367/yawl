@@ -2,11 +2,11 @@
 //! diff on the right.
 
 use rune::{
-    Color, El, GrowthSpec, Icon, ScrollSpec, TextEdit, Tx, col, el, icon, row, spacer, text,
+    Color, El, GrowthSpec, Icon, Key, ScrollSpec, TextEdit, Tx, col, el, icon, row, spacer, text,
 };
 use rune_kit::diff::{DiffMode, DiffState, DiffView, parse};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Menu, MenuItem,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem,
     SegmentedControl, Spinner, Switch, TextArea, TextInput, glyphs,
 };
 use yawl::desktop::{Git, GitAction, GitCommit, GitDiff, GitFile, GitSection, Session};
@@ -14,7 +14,11 @@ use yawl::desktop::{Git, GitAction, GitCommit, GitDiff, GitFile, GitSection, Ses
 use crate::transcript::{counts, file_name};
 use crate::{App, Stage, buttons, icons};
 
+/// The key of the page.
+pub(crate) const PAGE: &str = "git";
+/// The width of the list, and with little room.
 const LIST_WIDTH: f32 = 320.0;
+const NARROW_LIST_WIDTH: f32 = 236.0;
 const ROW: f32 = 30.0;
 /// A small icon button.
 const ACTION: f32 = 24.0;
@@ -44,6 +48,11 @@ impl Review {
     /// Follows the session. Returns the file to open, if none is.
     pub(crate) fn follow(&mut self, git: &Git) -> Option<usize> {
         if self.source != git.diff {
+            if let (Some(shown), Some(_)) = (&self.source, &git.branches) {
+                // The session closes a file for the branches. It opens again.
+                self.offered = None;
+                self.wanted = (!shown.is_commit).then(|| shown.title.clone());
+            }
             let (mode, wrap) = (self.diff.mode(), self.diff.wrap());
             let files = git.diff.as_ref().map(|diff| parse(&diff.patch));
             let files = files.into_iter().flatten();
@@ -53,7 +62,7 @@ impl Review {
             self.shown += 1;
             self.source = git.diff.clone();
         }
-        if git.busy.is_some() {
+        if git.busy.is_some() || git.branches.is_some() {
             return None;
         }
         if let Some(path) = self.wanted.take() {
@@ -94,31 +103,43 @@ fn same_file(listed: &str, path: &str) -> bool {
             .is_some_and(|rest| rest.ends_with('/'))
 }
 
-pub(crate) fn view(s: &App, git: &Git, k: &Kit, layer: &mut Vec<El>) -> El {
-    dialogs(s, git, k, layer);
+pub(crate) fn view(s: &App, git: &Git, narrow: bool, k: &Kit, layer: &mut Vec<El>) -> El {
+    let width = if narrow {
+        NARROW_LIST_WIDTH
+    } else {
+        LIST_WIDTH
+    };
+    // Choosing a branch takes the place of the lists.
+    let lists = |side: El| {
+        side.child(tabs(s, git, width, k))
+            .child(if s.git.history {
+                history(git, k)
+            } else {
+                files(git, width, k)
+            })
+            .children(notice(git, k))
+            .children(match &git.confirm {
+                Some(question) => Some(confirm(question, k)),
+                None => (!s.git.history).then(|| commit_box(s, git, k)),
+            })
+    };
+    let side = col()
+        .key("git-side")
+        .w(width)
+        .h_full()
+        .min_h(0.0)
+        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_muted)
+        .child(branch_bar(s, git, k, layer));
     row()
-        .key("git")
+        .key(PAGE)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .items_stretch()
-        .child(
-            col()
-                .key("git-side")
-                .w(LIST_WIDTH)
-                .h_full()
-                .min_h(0.0)
-                .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_muted)
-                .child(branch_bar(s, git, k, layer))
-                .child(tabs(s, git, k))
-                .child(if s.git.history {
-                    history(git, k)
-                } else {
-                    files(git, k)
-                })
-                .children(notice(git, k))
-                .children((!s.git.history).then(|| commit_box(s, git, k))),
-        )
+        .child(match &git.branches {
+            Some(all) => side.child(branches(s, git, all, k)),
+            None => lists(side),
+        })
         .child(
             col()
                 .key("git-main")
@@ -126,11 +147,22 @@ pub(crate) fn view(s: &App, git: &Git, k: &Kit, layer: &mut Vec<El>) -> El {
                 .min_w(0.0)
                 .h_full()
                 .min_h(0.0)
-                .child(open_diff(s, git, k)),
+                .child(open_diff(s, git, narrow, k)),
         )
 }
 
 fn branch_bar(s: &App, git: &Git, k: &Kit, layer: &mut Vec<El>) -> El {
+    let choosing = git.branches.is_some();
+    let toggle = if choosing {
+        GitAction::HideBranches
+    } else {
+        GitAction::ShowBranches
+    };
+    let chevron = if choosing {
+        &glyphs::CHEVRON_UP
+    } else {
+        &glyphs::CHEVRON_DOWN
+    };
     let branch = row()
         .key("git-branch")
         .min_w(0.0)
@@ -142,7 +174,7 @@ fn branch_bar(s: &App, git: &Git, k: &Kit, layer: &mut Vec<El>) -> El {
         .radius(k.radius.md)
         .hover_fill(k.c.hover)
         .help("Switch or create a branch")
-        .on_press(|s: &mut App, _: &mut Tx| s.git(GitAction::ShowBranches))
+        .on_press(move |s: &mut App, _: &mut Tx| s.git(toggle.clone()))
         .child(icon(&icons::BRANCH, 14.0).color(k.c.icon_muted))
         .child(
             text(git.branch.clone())
@@ -152,7 +184,7 @@ fn branch_bar(s: &App, git: &Git, k: &Kit, layer: &mut Vec<El>) -> El {
                 .min_w(0.0)
                 .shrink(),
         )
-        .child(icon(&glyphs::CHEVRON_DOWN, 11.0).color(k.c.icon_faint));
+        .child(icon(chevron, 11.0).color(k.c.icon_faint));
     let sync = |glyph, count: usize, key: &'static str, help: &str, action: GitAction| {
         let color = if count > 0 {
             k.c.text_accent
@@ -229,7 +261,7 @@ fn branch_bar(s: &App, git: &Git, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(menu)
 }
 
-fn tabs(s: &App, git: &Git, k: &Kit) -> El {
+fn tabs(s: &App, git: &Git, width: f32, k: &Kit) -> El {
     let changes = match git.files.len() {
         0 => "Changes".to_string(),
         count => format!("Changes {count}"),
@@ -240,7 +272,7 @@ fn tabs(s: &App, git: &Git, k: &Kit) -> El {
             Some(usize::from(s.git.history)),
         )
         .key("git-tabs")
-        .width(Some(LIST_WIDTH - 24.0))
+        .width(Some(width - 24.0))
         .on_pick(|s: &mut App, index, _| s.git.history = index == 1)
         .build(k),
     )
@@ -266,7 +298,7 @@ fn listed(git: &Git) -> Vec<Listed> {
     rows
 }
 
-fn files(git: &Git, k: &Kit) -> El {
+fn files(git: &Git, width: f32, k: &Kit) -> El {
     let rows = listed(git);
     if rows.is_empty() {
         return nothing(
@@ -283,7 +315,7 @@ fn files(git: &Git, k: &Kit) -> El {
         ROW,
         move |git, index| match listed(git).get(index) {
             Some(Listed::Section(section, count)) => section_row(*section, *count, &kit),
-            Some(Listed::File(file)) => file_row(git, *file, &kit),
+            Some(Listed::File(file)) => file_row(git, *file, width, &kit),
             None => el(),
         },
     )
@@ -372,7 +404,7 @@ fn is_open(git: &Git, file: &GitFile) -> bool {
     })
 }
 
-fn file_row(git: &Git, index: usize, k: &Kit) -> El {
+fn file_row(git: &Git, index: usize, width: f32, k: &Kit) -> El {
     let file = &git.files[index];
     let mut line = row()
         .key("file")
@@ -415,7 +447,7 @@ fn file_row(git: &Git, index: usize, k: &Kit) -> El {
         ]
     };
     // They take the place of the line counts under the pointer.
-    let room = LIST_WIDTH - 16.0 - 4.0 - ACTION * actions.len() as f32;
+    let room = width - 16.0 - 4.0 - ACTION * actions.len() as f32;
     line.child(
         row()
             .key("file-actions")
@@ -663,7 +695,7 @@ fn commit_row(git: &Git, commit: &GitCommit, index: usize, k: &Kit) -> El {
     .child(detail)
 }
 
-fn open_diff(s: &App, git: &Git, k: &Kit) -> El {
+fn open_diff(s: &App, git: &Git, narrow: bool, k: &Kit) -> El {
     let Some(diff) = &git.diff else {
         let (title, detail) = if git.files.is_empty() && !s.git.history {
             (
@@ -705,7 +737,7 @@ fn open_diff(s: &App, git: &Git, k: &Kit) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(diff_head(s, git, diff, k))
+        .child(diff_head(s, git, diff, narrow, k))
         .child(body)
         .children(diff.truncated.then(|| {
             text("This diff is too long to show in full.")
@@ -717,7 +749,8 @@ fn open_diff(s: &App, git: &Git, k: &Kit) -> El {
         }))
 }
 
-fn diff_head(s: &App, git: &Git, diff: &GitDiff, k: &Kit) -> El {
+/// What is open and what to do with it, in two lines when there is little room.
+fn diff_head(s: &App, git: &Git, diff: &GitDiff, narrow: bool, k: &Kit) -> El {
     let files = s.git.diff.files();
     let total = files.iter().fold((0, 0), |(added, removed), file| {
         (added + file.additions(), removed + file.deletions())
@@ -732,18 +765,15 @@ fn diff_head(s: &App, git: &Git, diff: &GitDiff, k: &Kit) -> El {
     } else {
         file_name(&diff.title, k)
     };
-    let mut line = row()
-        .key("diff-head")
-        .w_full()
+    let name = row()
+        .key("diff-name")
         .min_w(0.0)
-        .h(48.0)
+        .shrink()
         .items_center()
         .gap(10.0)
-        .px(16.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
         .child(title)
-        .children(counts(Some(total), k))
-        .child(spacer());
+        .children(counts(Some(total), k));
+    let mut line = row().key("diff-actions").items_center().gap(10.0);
     let open = git.files.iter().position(|file| is_open(git, file));
     if let Some(index) = open {
         let button = |label: &str, variant, action: GitAction| {
@@ -791,7 +821,20 @@ fn diff_head(s: &App, git: &Git, diff: &GitDiff, k: &Kit) -> El {
             s.git.diff.set_wrap(!wrap);
         })
         .child(icon(&icons::WRAP, 15.0).color(ink));
-    line.child(wrap).child(
+    let head = |head: El| {
+        head.key("diff-head")
+            .w_full()
+            .min_w(0.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
+    };
+    line = line.child(wrap);
+    if narrow {
+        // Two columns of code would not fit either.
+        return head(col().px(12.0).py(8.0).gap(6.0))
+            .child(name)
+            .child(line);
+    }
+    line = line.child(
         SegmentedControl::new(&["Unified", "Split"], Some(usize::from(split)))
             .key("diff-mode")
             .width(Some(136.0))
@@ -803,7 +846,11 @@ fn diff_head(s: &App, git: &Git, diff: &GitDiff, k: &Kit) -> El {
                 });
             })
             .build(k),
-    )
+    );
+    head(row().h(48.0).items_center().gap(10.0).px(16.0))
+        .child(name)
+        .child(spacer())
+        .child(line)
 }
 
 fn nothing(glyph: &'static Icon, title: &str, detail: &str, k: &Kit) -> El {
@@ -815,6 +862,7 @@ fn nothing(glyph: &'static Icon, title: &str, detail: &str, k: &Kit) -> El {
         .center()
         .child(
             col()
+                .max_w_full()
                 .items_center()
                 .gap(4.0)
                 .child(icon(glyph, 22.0).color(k.c.icon_faint))
@@ -828,52 +876,53 @@ fn nothing(glyph: &'static Icon, title: &str, detail: &str, k: &Kit) -> El {
                     text(detail.to_string())
                         .font(k.ty.ui)
                         .color(k.c.text_muted)
+                        .align(rune::Align::Center)
                         .wrap(),
                 ),
         )
 }
 
-fn dialogs(s: &App, git: &Git, k: &Kit, layer: &mut Vec<El>) {
-    if let Some(question) = &git.confirm {
-        let button = |label: &str, variant, action: GitAction| {
-            Button::new(label)
-                .variant(variant)
-                .on_press(move |s: &mut App| s.git(action.clone()))
-                .build(k)
-                .key(format!("confirm-{label}"))
-        };
-        Dialog::alert("git-confirm", "Discard changes?")
-            .open(true)
-            .fit()
-            .body_padded(true)
-            .child(
-                text(question.clone())
-                    .font(k.ty.ui)
-                    .color(k.c.text_muted)
-                    .w_full()
-                    .wrap(),
-            )
-            .footer(buttons([
-                button("Keep", ButtonVariant::Ghost, GitAction::Keep),
-                button("Discard", ButtonVariant::Danger, GitAction::Confirm),
-            ]))
-            .on_close(|s: &mut App| s.git(GitAction::Keep))
-            .build(k, layer);
-        return;
-    }
-    let Some(branches) = &git.branches else {
-        return;
+/// Asks before changes are thrown away, where a commit is written otherwise.
+fn confirm(question: &str, k: &Kit) -> El {
+    let button = |label: &str, variant, action: GitAction| {
+        Button::new(label)
+            .variant(variant)
+            .on_press(move |s: &mut App| s.git(action.clone()))
+            .build(k)
+            .key(format!("confirm-{label}"))
     };
+    col()
+        .key("git-confirm")
+        .w_full()
+        .padding(12.0)
+        .gap(10.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
+        .child(
+            text(question.to_string())
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .w_full()
+                .wrap()
+                .wrap_anywhere(),
+        )
+        .child(buttons([
+            button("Keep", ButtonVariant::Ghost, GitAction::Keep),
+            button("Discard", ButtonVariant::Danger, GitAction::Confirm),
+        ]))
+}
+
+/// The branches to switch to, with a field that finds one or names a new one.
+fn branches(s: &App, git: &Git, all: &[String], k: &Kit) -> El {
     let branch = |(index, name): (usize, &String)| {
         let current = *name == git.branch;
         row()
             .key(format!("branch-{index}"))
             .w_full()
             .min_w(0.0)
-            .h(34.0)
+            .h(ROW)
             .items_center()
             .gap(8.0)
-            .px(10.0)
+            .px(8.0)
             .radius(k.radius.md)
             .hover_fill(k.c.hover)
             .on_press(move |s: &mut App, _: &mut Tx| s.git(GitAction::SwitchBranch(index)))
@@ -893,54 +942,66 @@ fn dialogs(s: &App, git: &Git, k: &Kit, layer: &mut Vec<El>) {
             }))
     };
     let typed = s.git.branch.text.trim();
-    let rows = branches
+    let rows = all
         .iter()
         .enumerate()
         .filter(|(_, name)| name.contains(typed));
     let rows = rows.map(branch).collect::<Vec<_>>();
-    let is_new = !typed.is_empty() && !branches.iter().any(|name| name == typed);
+    let is_new = !typed.is_empty() && !all.iter().any(|name| name == typed);
     let create = is_new.then(|| {
-        Button::new(format!("Create branch “{typed}”"))
-            .variant(ButtonVariant::Neutral)
-            .on_press(create_branch)
-            .build(k)
+        row()
             .key("create-branch")
+            .w_full()
+            .min_w(0.0)
+            .h(ROW)
+            .items_center()
+            .gap(8.0)
+            .px(8.0)
+            .radius(k.radius.md)
+            .hover_fill(k.c.hover)
+            .on_press(|s: &mut App, _: &mut Tx| create_branch(s))
+            .child(icon(&glyphs::PLUS, 14.0).color(k.c.text_accent))
+            .child(
+                text(format!("Create “{typed}”"))
+                    .font(k.ty.ui)
+                    .color(k.c.text_accent)
+                    .truncate()
+                    .min_w(0.0)
+                    .shrink(),
+            )
     });
-    Dialog::new("git-branches", "Switch branch")
-        .open(true)
-        .width(460.0)
-        .height(420.0)
+    col()
+        .key("git-branches")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(
+            el().w_full().px(12.0).py(8.0).child(
+                TextInput::new(&s.git.branch)
+                    .label("Branch")
+                    .placeholder("Find or name a branch")
+                    .width(None)
+                    .on_edit(|s: &mut App| &mut s.git.branch)
+                    .on_submit(|s: &mut App, _| create_branch(s))
+                    .on_key_preview(|s: &mut App, event, _| {
+                        event.key == Key::Escape && s.leave_git_choice()
+                    })
+                    .build(k)
+                    .key("branch-name"),
+            ),
+        )
         .child(
             col()
+                .key("branch-list")
                 .w_full()
-                .h_full()
+                .grow(1.0)
                 .min_h(0.0)
-                .px(12.0)
-                .gap(8.0)
-                .child(
-                    TextInput::new(&s.git.branch)
-                        .label("Branch")
-                        .placeholder("Find a branch, or name a new one")
-                        .width(None)
-                        .autofocus()
-                        .on_edit(|s: &mut App| &mut s.git.branch)
-                        .on_submit(|s: &mut App, _| create_branch(s))
-                        .build(k)
-                        .key("branch-name"),
-                )
+                .px(8.0)
+                .pb(8.0)
+                .scroll(ScrollSpec::default())
                 .children(create)
-                .child(
-                    col()
-                        .key("branch-list")
-                        .w_full()
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .scroll(ScrollSpec::default())
-                        .children(rows),
-                ),
+                .children(rows),
         )
-        .on_close(|s: &mut App| s.git(GitAction::HideBranches))
-        .build(k, layer);
 }
 
 /// Creates the branch that was typed, or switches to it when it exists.

@@ -28,23 +28,13 @@ pub(super) fn format_snapshots(snapshots: &[SubagentSnapshot]) -> String {
 }
 
 fn format_result_snapshot(snapshot: &SubagentSnapshot, now: Instant) -> String {
-    let (label, progress) = if snapshot.status.is_active() {
-        let activity = match snapshot.status {
+    let mut output = format!("{} [{}] {}", snapshot.id, snapshot.state(), snapshot.name);
+    if snapshot.status.is_active() {
+        let progress = match snapshot.status {
             SubagentStatus::Queued => "waiting for a free slot",
             _ if snapshot.current_activity.is_empty() => snapshot.status.label(),
             _ => &snapshot.current_activity,
         };
-        (snapshot.status.label(), Some(activity))
-    } else {
-        (
-            snapshot
-                .latest_outcome
-                .map_or(snapshot.status.label(), outcome_label),
-            None,
-        )
-    };
-    let mut output = format!("{} [{label}] {}", snapshot.id, snapshot.name);
-    if let Some(progress) = progress {
         output.push_str(" · ");
         output.push_str(progress);
     }
@@ -69,16 +59,8 @@ fn format_result_snapshot(snapshot: &SubagentSnapshot, now: Instant) -> String {
     output
 }
 
-fn outcome_label(outcome: RunOutcome) -> &'static str {
-    match outcome {
-        RunOutcome::Completed => "completed",
-        RunOutcome::Failed => "failed",
-        RunOutcome::Interrupted => "interrupted",
-    }
-}
-
 pub(super) fn format_deferred_result(delivery: &DeferredResult) -> String {
-    let status = outcome_label(delivery.outcome);
+    let status = delivery.outcome.label();
     let body = if delivery.error.is_empty() {
         delivery.result.clone()
     } else if delivery.result.is_empty() {
@@ -93,11 +75,6 @@ pub(super) fn format_deferred_result(delivery: &DeferredResult) -> String {
 }
 
 pub(super) fn format_detailed_snapshot(snapshot: &SubagentSnapshot) -> String {
-    let percentage = snapshot
-        .context_tokens
-        .saturating_mul(100)
-        .checked_div(snapshot.context_window)
-        .unwrap_or(0);
     let mut output = format!(
         "{} [{}] {}\nagent: {}\nmodel: {}\ninitial task: {}\ncontext: {}% ({}/{})\nelapsed: {}\nactivity: {}\noutcome: {}\nturns: {}\nrequests: {}\nqueued: {}",
         snapshot.id,
@@ -106,7 +83,7 @@ pub(super) fn format_detailed_snapshot(snapshot: &SubagentSnapshot) -> String {
         snapshot.agent,
         snapshot.model,
         bounded(&snapshot.initial_prompt.replace('\n', " "), 240),
-        percentage,
+        snapshot.context_percent(),
         snapshot.context_tokens,
         snapshot.context_window,
         format_duration(snapshot.elapsed(Instant::now())),
@@ -115,7 +92,7 @@ pub(super) fn format_detailed_snapshot(snapshot: &SubagentSnapshot) -> String {
         } else {
             &snapshot.current_activity
         },
-        snapshot.latest_outcome.map_or("pending", outcome_label),
+        snapshot.latest_outcome.map_or("pending", RunOutcome::label),
         snapshot.completed_turns,
         snapshot.requests,
         snapshot.queued_messages.len()

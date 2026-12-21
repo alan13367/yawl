@@ -4,7 +4,100 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use yawl::desktop::{Brief, Session, Step, ToolKind, ToolStatus};
+use yawl::desktop::{Brief, Entry, Session, Step, SubagentLog, ToolKind, ToolStatus};
+
+/// A conversation to lay out: the session's own, or a subagent's.
+pub(crate) trait Talk {
+    /// The first item that is still kept.
+    fn first(&self) -> usize;
+    /// One more than the last item's index.
+    fn count(&self) -> usize;
+    /// What an item is, and whether it still changes.
+    fn step(&self, index: usize) -> Option<(Step, bool)>;
+    fn entry(&self, index: usize) -> Option<Entry>;
+    fn shows_thoughts(&self) -> bool;
+    fn is_running(&self) -> bool;
+    /// What is going on, while it runs.
+    fn activity(&self) -> String;
+    /// How long the last turn took, when that is known.
+    fn time(&self) -> Option<Duration>;
+}
+
+impl Talk for Session {
+    fn first(&self) -> usize {
+        0
+    }
+
+    fn count(&self) -> usize {
+        self.entry_count()
+    }
+
+    fn step(&self, index: usize) -> Option<(Step, bool)> {
+        self.step(index)
+    }
+
+    fn entry(&self, index: usize) -> Option<Entry> {
+        self.entry(index)
+    }
+
+    fn shows_thoughts(&self) -> bool {
+        self.shows_thoughts()
+    }
+
+    fn is_running(&self) -> bool {
+        self.is_running()
+    }
+
+    fn activity(&self) -> String {
+        self.activity()
+    }
+
+    fn time(&self) -> Option<Duration> {
+        self.turn_time()
+    }
+}
+
+impl Talk for SubagentLog {
+    fn first(&self) -> usize {
+        self.first_entry()
+    }
+
+    fn count(&self) -> usize {
+        self.entry_count()
+    }
+
+    fn step(&self, index: usize) -> Option<(Step, bool)> {
+        self.step(index)
+    }
+
+    fn entry(&self, index: usize) -> Option<Entry> {
+        self.entry(index)
+    }
+
+    fn shows_thoughts(&self) -> bool {
+        self.shows_thoughts()
+    }
+
+    fn is_running(&self) -> bool {
+        self.subagent().active
+    }
+
+    fn activity(&self) -> String {
+        // The rows show which tool runs.
+        match self
+            .entry_count()
+            .checked_sub(1)
+            .and_then(|last| self.step(last))
+        {
+            Some((Step::Tool(_), true)) => "Working".into(),
+            _ => self.subagent().activity,
+        }
+    }
+
+    fn time(&self) -> Option<Duration> {
+        Some(self.elapsed())
+    }
+}
 
 /// Items this close to the end can still be replaced.
 const UNSETTLED: usize = 2;
@@ -49,6 +142,8 @@ pub(crate) struct Change {
 #[derive(Default)]
 pub(crate) struct Timeline {
     pub(crate) rows: Vec<Row>,
+    /// Starts the keys of its items, to tell them from another timeline's.
+    name: String,
     steps: Vec<Option<Step>>,
     /// How many of `steps` stay as they are.
     settled: usize,
@@ -57,29 +152,44 @@ pub(crate) struct Timeline {
 }
 
 impl Timeline {
+    pub(crate) fn named(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self::named(&self.name);
+    }
+
+    /// The key of an item.
+    pub(crate) fn place(&self, index: usize) -> String {
+        format!("{}{index}", self.name)
     }
 
     /// Reads what changed and lays the rows out again.
-    pub(crate) fn update(&mut self, session: &Session, toggled: &HashSet<String>) {
-        let count = session.entry_count();
+    pub(crate) fn update(&mut self, talk: &dyn Talk, toggled: &HashSet<String>) {
+        let count = talk.count();
         self.settled = self.settled.min(count.saturating_sub(UNSETTLED));
         self.steps.truncate(self.settled);
         let mut settled = true;
         for index in self.settled..count {
-            let step = session.step(index);
+            let step = talk.step(index);
             settled &= step.as_ref().is_none_or(|(_, changes)| !changes);
             if settled && index + UNSETTLED < count {
                 self.settled = index + 1;
             }
             self.steps.push(step.map(|(step, _)| step));
         }
+        // Items that are gone have nothing to show any more.
+        let gone = talk.first().min(count);
+        self.steps[..gone].fill(None);
         let start = self.last_turn();
-        if let Some(time) = session.turn_time() {
+        if let Some(time) = talk.time() {
             self.times.insert(start, time);
         }
-        self.lay_out(session.is_running(), session.shows_thoughts(), toggled);
+        self.lay_out(talk.is_running(), talk.shows_thoughts(), toggled);
     }
 
     /// Where the last turn's items start.
@@ -146,7 +256,7 @@ impl Timeline {
             .any(|index| matches!(step(index), Some(Step::Answer)));
 
         rows.extend(items[..first].iter().map(|index| Row::Item(*index)));
-        let key = format!("work-{start}");
+        let key = format!("{}work-{start}", self.name);
         let work = &items[first..end];
         let tools = work.iter().filter_map(|index| match step(index) {
             Some(Step::Tool(brief)) => Some(brief),
@@ -169,7 +279,7 @@ impl Timeline {
         let files = changes(&tools);
         if !running && !files.is_empty() {
             rows.push(Row::Changes(Changes {
-                key: format!("changes-{start}"),
+                key: format!("{}changes-{start}", self.name),
                 files,
             }));
         }
@@ -187,7 +297,7 @@ impl Timeline {
             .iter()
             .rposition(begins_turn)
             .map_or(0, |index| index + 1);
-        Some(format!("work-{start}"))
+        Some(format!("{}work-{start}", self.name))
     }
 }
 
@@ -212,18 +322,17 @@ fn parts(tools: &[&Brief]) -> Vec<String> {
         let noun = if count == 1 { one } else { many };
         (count > 0).then(|| format!("{verb} {count} {noun}"))
     };
+    let started = count(tools, |tool| {
+        tool.kind == ToolKind::Subagent && matches!(tool.verb, "Started" | "Starting")
+    });
     [
         part(files(ToolKind::Edit), "edited", "file", "files"),
         part(kind(ToolKind::Run), "ran", "command", "commands"),
         part(files(ToolKind::Read), "read", "file", "files"),
         part(kind(ToolKind::Search), "ran", "search", "searches"),
         part(kind(ToolKind::Web), "looked at", "web page", "web pages"),
-        part(
-            kind(ToolKind::Subagent),
-            "made",
-            "subagent call",
-            "subagent calls",
-        ),
+        part(started, "started", "subagent", "subagents"),
+        (started == 0 && kind(ToolKind::Subagent) > 0).then(|| "talked to subagents".into()),
         part(kind(ToolKind::Other), "used", "other tool", "other tools"),
     ]
     .into_iter()
@@ -318,5 +427,76 @@ mod tests {
             rows(steps, true, &[]),
             ["item 0", "work-1 edited 1 file", "step 1", "live"]
         );
+    }
+
+    /// A log that lost the items before `first`.
+    struct Log {
+        first: usize,
+        steps: Vec<Step>,
+    }
+
+    impl Talk for Log {
+        fn first(&self) -> usize {
+            self.first
+        }
+        fn count(&self) -> usize {
+            self.first + self.steps.len()
+        }
+        fn step(&self, index: usize) -> Option<(Step, bool)> {
+            let step = self.steps.get(index.checked_sub(self.first)?)?;
+            Some((step.clone(), false))
+        }
+        fn entry(&self, _: usize) -> Option<Entry> {
+            None
+        }
+        fn shows_thoughts(&self) -> bool {
+            true
+        }
+        fn is_running(&self) -> bool {
+            false
+        }
+        fn activity(&self) -> String {
+            String::new()
+        }
+        fn time(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_log_that_loses_its_start_keeps_the_place_of_the_rest() {
+        let items = |timeline: &Timeline| {
+            let item = |row: &Row| match row {
+                Row::Item(index) => Some(timeline.place(*index)),
+                _ => None,
+            };
+            timeline.rows.iter().filter_map(item).collect::<Vec<_>>()
+        };
+        let mut timeline = Timeline::named("sa-1/");
+        let mut log = Log {
+            first: 0,
+            steps: vec![Step::Message, Step::Answer, Step::Message, Step::Answer],
+        };
+        timeline.update(&log, &HashSet::new());
+        assert_eq!(items(&timeline), ["sa-1/0", "sa-1/1", "sa-1/2", "sa-1/3"]);
+        log.first = 2;
+        log.steps.drain(..2);
+        log.steps.push(Step::Message);
+        timeline.update(&log, &HashSet::new());
+        assert_eq!(items(&timeline), ["sa-1/2", "sa-1/3", "sa-1/4"]);
+    }
+
+    #[test]
+    fn started_subagents_are_counted_and_other_calls_to_them_are_not() {
+        let call = |verb| Brief {
+            kind: ToolKind::Subagent,
+            verb,
+            target: "api".into(),
+            lines: None,
+            status: ToolStatus::Done,
+        };
+        let (start, wait) = (call("Started"), call("Waited for"));
+        assert_eq!(parts(&[&start, &start, &wait]), ["started 2 subagents"]);
+        assert_eq!(parts(&[&wait]), ["talked to subagents"]);
     }
 }

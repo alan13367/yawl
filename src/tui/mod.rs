@@ -51,6 +51,7 @@ use crate::error::Error;
 pub use self::controller::Session;
 pub use self::setup::Setup;
 pub(crate) use self::setup::{TrustAnswer, ask_project_trust, run_setup};
+pub use self::subagents::window::SubagentLog;
 
 use self::commands::{
     Command, GoalAction, HOTKEYS, PlanAction, copy_all_messages, copy_last_reply, goal, help,

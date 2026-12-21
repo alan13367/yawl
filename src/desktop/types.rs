@@ -8,6 +8,8 @@ use std::time::Duration;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
     User(String),
+    /// What the main agent told a subagent.
+    Instruction(String),
     /// Markdown. `streaming` while more of it may arrive.
     Assistant {
         text: String,
@@ -20,6 +22,8 @@ pub enum Entry {
     },
     Tool(Tool),
     Subagent {
+        /// Set while its log can be opened.
+        id: Option<String>,
         name: String,
         status: String,
         text: String,
@@ -45,6 +49,8 @@ pub struct Tool {
     pub elapsed: Option<Duration>,
     /// How many images it returned. `Session::image` has them.
     pub images: usize,
+    /// The subagent it started or is about, while its log can be opened.
+    pub subagent: Option<String>,
 }
 
 /// What a tool call does, in parts a window can lay out.
@@ -121,8 +127,11 @@ pub struct Menu {
     /// Choosing a row switches it on or off, and [`MenuAction::Submit`]
     /// confirms them all.
     pub multiple: bool,
-    /// Asks about the end of the conversation, so it must not cover it.
+    /// Belongs to the conversation, which it must not cover: a question about
+    /// its end, or the messages waiting to be sent.
     pub about_conversation: bool,
+    /// Whether [`MenuAction::Cancel`] leads anywhere.
+    pub leaves: bool,
     /// Set for the lists that belong to a button showing the current choice.
     pub picks: Option<Pick>,
 }
@@ -345,24 +354,25 @@ pub struct Process {
 pub struct Subagent {
     pub id: String,
     pub name: String,
-    pub preset: String,
+    /// The preset it was started with, if any.
+    pub preset: Option<String>,
     pub model: String,
-    /// Such as `running` or `completed`.
+    /// What it was asked to do, on one line.
+    pub task: String,
+    /// Such as `running`, `completed`, or `interrupted`.
     pub status: String,
     pub active: bool,
     pub failed: bool,
-    /// What it is doing now.
+    /// What it is doing now, or how its last run ended, on one line.
     pub activity: String,
+    /// The whole reason a run failed or stopped, or a warning while it works.
+    pub problem: Option<String>,
+    /// How long its current or last run took.
     pub elapsed: Duration,
+    /// Model requests in that run.
+    pub requests: u64,
     pub context_tokens: u64,
     pub context_window: u64,
-}
-
-/// What a subagent did, and what it has not read yet.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SubagentLog {
-    pub entries: Vec<Entry>,
-    pub waiting: Vec<Waiting>,
 }
 
 /// The Git panel.
@@ -484,8 +494,19 @@ pub struct Remote {
     /// A device has control, so this window only watches.
     pub controlled: bool,
     pub peer: Option<String>,
-    /// The pairing link, until a device has control.
-    pub code: Option<QrCode>,
+    /// Set until a device has control.
+    pub invite: Option<Invite>,
+}
+
+/// What another device needs to take control.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invite {
+    /// Opens the session and pairs the device.
+    pub link: String,
+    /// Typed in by hand after opening the address.
+    pub code: String,
+    /// The link to scan.
+    pub qr: QrCode,
 }
 
 /// A square of light and dark modules, without its light border.
