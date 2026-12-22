@@ -1,3 +1,5 @@
+//! Asks a provider which models it has. Setup and `/connect` share it.
+
 use std::time::Duration;
 
 use serde_json::Value;

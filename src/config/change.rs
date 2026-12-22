@@ -1,3 +1,5 @@
+//! Validated configuration changes.
+
 use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};

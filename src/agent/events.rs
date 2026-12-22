@@ -1,3 +1,5 @@
+//! What a turn reports to front ends while it runs.
+
 use crate::provider::{
     ImageContent, ReasoningKind, StreamNotice, SubagentResult, TokenUsage, UsageSummary,
 };

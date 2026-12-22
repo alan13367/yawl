@@ -179,7 +179,7 @@ fn large_reports_are_bounded_in_deliveries_and_readable_after_shutdown() {
     let read_config = config.clone();
     let report = format!(
         "Summary: traced cancellation.\n{}\nFINAL EVIDENCE",
-        "detailed evidence é\n".repeat(500)
+        "detailed evidence é\n".repeat(2_000)
     );
     let expected = report.clone();
     let server = std::thread::spawn(move || {
@@ -233,7 +233,7 @@ fn large_reports_are_bounded_in_deliveries_and_readable_after_shutdown() {
     loop {
         let outcome = registry.execute(
             "read_file",
-            &serde_json::json!({"path": path, "offset": offset, "limit": 1024}).to_string(),
+            &serde_json::json!({"path": path, "byte_offset": offset}).to_string(),
             "resumed",
             false,
         );
@@ -243,7 +243,7 @@ fn large_reports_are_bounded_in_deliveries_and_readable_after_shutdown() {
             .split_once("\n\n")
             .expect("page header and text");
         restored.push_str(content);
-        if let Some((_, next)) = header.rsplit_once("next_offset=") {
+        if let Some((_, next)) = header.rsplit_once("next_byte_offset=") {
             let next: u64 = next.parse().expect("next offset");
             assert!(next > offset);
             offset = next;

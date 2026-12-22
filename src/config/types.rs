@@ -1,3 +1,5 @@
+//! Configuration types used at run time.
+
 use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;

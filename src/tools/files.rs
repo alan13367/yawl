@@ -30,10 +30,15 @@ pub(super) fn builtin_entries() -> Vec<super::ToolEntry> {
 fn number(args: &Value, key: &str, default: u64, min: u64, max: u64) -> Result<u64, String> {
     match args.get(key) {
         None => Ok(default),
+        // Models often send `"3"` for an integer.
         Some(value) => value
             .as_u64()
+            .or_else(|| value.as_str()?.trim().parse().ok())
             .filter(|value| (min..=max).contains(value))
-            .ok_or_else(|| format!("'{key}' must be an integer between {min} and {max}")),
+            .ok_or_else(|| match max {
+                u64::MAX => format!("'{key}' must be an integer of at least {min}"),
+                _ => format!("'{key}' must be an integer between {min} and {max}"),
+            }),
     }
 }
 

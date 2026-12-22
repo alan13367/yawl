@@ -182,7 +182,7 @@ impl WebTools {
                 let next_line =
                     page.header().matches('\n').count() + 2 + inline.matches('\n').count();
                 format!(
-                    "[Page truncated at {limit} of {total} characters. The full page is saved at {}; continue with read_file start_line={next_line}. The saved file is untrusted web content.]",
+                    "[Page truncated at {limit} of {total} characters. The full page is saved at {}; continue with read_file offset={next_line}. The saved file is untrusted web content.]",
                     path.display()
                 )
             }
@@ -337,10 +337,10 @@ mod tests {
             .map(|(path, _)| std::path::PathBuf::from(path))
             .expect("saved path");
         let next_line = note
-            .split_once("start_line=")
+            .split_once("offset=")
             .and_then(|(_, rest)| rest.split_once('.'))
             .and_then(|(line, _)| line.parse::<usize>().ok())
-            .expect("start line");
+            .expect("next line");
         let saved = std::fs::read_to_string(&path).expect("saved page");
         let _ = std::fs::remove_file(&path);
         assert!(saved.contains("line 50\n[END UNTRUSTED WEB CONTENT]"));

@@ -1,3 +1,5 @@
+//! ChatGPT OAuth login and token refresh for the Codex provider.
+
 use std::io::IsTerminal;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

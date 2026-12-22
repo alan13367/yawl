@@ -575,11 +575,12 @@ mod tests {
         root.write("a", "hello");
         for args in [
             json!({"path": root.0, "limit": 0}),
-            json!({"path": root.0, "limit": "2"}),
+            json!({"path": root.0, "limit": "two"}),
             json!({"path": root.0, "path_contains": 3}),
         ] {
             assert!(inspect(&args, false).is_err());
         }
+        assert!(inspect(&json!({"path": root.0, "limit": "2"}), false).is_ok());
         assert!(inspect(&json!({"path": root.0, "query": ""}), true).is_err());
         let token = crate::cancellation::CancellationToken::default();
         token.cancel();

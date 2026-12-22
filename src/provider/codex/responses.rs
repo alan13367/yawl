@@ -1,3 +1,5 @@
+//! The Codex Responses API: request bodies and streamed events.
+
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};

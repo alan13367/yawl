@@ -20,8 +20,9 @@ pub(super) fn prepare(directory: &Path, content: &mut String) {
     let tail = content.ceil_char_boundary(content.len().saturating_sub(EXCERPT_BYTES));
     let location = match result {
         Ok(path) => format!(
-            "Full captured output ({} bytes): {}\nRead with read_file, offset=0, limit=16384; continue with next_offset.",
+            "Full captured output ({} bytes, line count {}): {}\nRead parts of it with read_file, offset and limit.",
             content.len(),
+            content.lines().count(),
             path.display()
         ),
         Err(error) => format!("[Could not save full output: {error}. Middle output omitted.]"),

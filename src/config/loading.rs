@@ -1,3 +1,6 @@
+//! Loads and merges the global and project config files. Scratch chats read
+//! the global one only and keep their own root across reloads.
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 

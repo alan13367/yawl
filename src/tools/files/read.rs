@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::{MAX_PAGE_BYTES, check_canceled, number, open_read, regular_file};
+use super::{MAX_PAGE_BYTES, check_canceled, number, open_read};
 use crate::tools::{ToolEntry, ToolImpl, ToolOutcome, str_arg};
 
 /// Largest text file `read_file` returns whole; it stays under the 60,000
@@ -15,77 +15,79 @@ use crate::tools::{ToolEntry, ToolImpl, ToolOutcome, str_arg};
 const FULL_READ_BYTES: usize = 56 * 1024;
 const DEFAULT_LINE_COUNT: u64 = 400;
 const MAX_LINE_COUNT: u64 = 2_000;
+const BYTE_PAGE_BYTES: u64 = 16 * 1024;
+/// The advertised arguments, then the older names for `offset` and `limit`
+/// that resumed sessions still use.
+const ARGUMENTS: [&str; 6] = [
+    "path",
+    "offset",
+    "limit",
+    "byte_offset",
+    "start_line",
+    "line_count",
+];
 
 pub(super) fn entry() -> ToolEntry {
     ToolEntry::new(crate::provider::ToolSpec {
             name: "read_file".into(),
-            description: "Read a UTF-8 text file or a PNG, JPEG, GIF, or WebP image. Text over 56 KiB returns a numbered first page. start_line/line_count read numbered line ranges; offset/limit read byte pages, for saved outputs and very long lines.".into(),
+            description: "Read a UTF-8 text file or a PNG, JPEG, GIF, or WebP image. Text over 56 KiB returns a numbered first page; read part of a file by line with offset and limit.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "File path (absolute or relative to cwd)"},
-                    "start_line": {"type": "integer", "minimum": 1, "description": "1-based first line; continue with returned next_start_line."},
-                    "line_count": {"type": "integer", "minimum": 1, "maximum": MAX_LINE_COUNT, "description": "Lines to return; default 400."},
-                    "offset": {"type": "integer", "minimum": 0, "description": "Byte offset; continue with returned next_offset. With start_line or line_count it means a line number."},
-                    "limit": {"type": "integer", "minimum": 4, "maximum": 32768, "description": "Byte page size; default 16384. With start_line or line_count it means a number of lines."}
+                    "offset": {"type": "integer", "minimum": 1, "description": "First line, from 1; continue with returned next_offset."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LINE_COUNT, "description": "Number of lines; default 400."},
+                    "byte_offset": {"type": "integer", "minimum": 0, "description": "Start at this byte instead, only when a result says to."}
                 },
                 "required": ["path"]
             }),
         }, ToolImpl::ReadFile)
 }
 
-fn read_page(args: &Value, work_dir: &Path) -> ToolOutcome {
-    match page(args, work_dir) {
-        Ok(value) => {
-            let content = value["content"].as_str().unwrap_or_default();
-            let continuation = match value["next_offset"].as_u64() {
-                Some(offset) => format!("next_offset={offset}"),
-                None => "EOF".into(),
-            };
-            ToolOutcome::ok(format!(
-                "bytes from {} of {}; {continuation}\n\n{content}",
-                value["offset"], value["total_bytes"]
-            ))
-        }
-        Err(error) => ToolOutcome::error(error),
-    }
+/// The part of a file one call asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Span {
+    Whole,
+    Lines { start: u64, count: u64 },
+    Bytes { offset: u64, lines: Option<u64> },
 }
 
-fn page(args: &Value, work_dir: &Path) -> Result<Value, String> {
-    check_canceled()?;
-    let path = str_arg(args, "path").map_err(|error| error.content)?;
-    let offset = number(args, "offset", 0, 0, u64::MAX)?;
-    let limit = number(args, "limit", 16 * 1024, 4, MAX_PAGE_BYTES as u64)?;
-    let mut file = regular_file(&work_dir.join(path))
-        .map_err(|error| format!("cannot read {path}: {error}"))?;
-    let total = file.metadata().map_err(|error| error.to_string())?.len();
-    if offset > total {
-        return Err(format!("offset {offset} is beyond the file length {total}"));
+/// Reads the paging arguments. `offset` and `limit` always count lines, which
+/// is what models mean by them; only `byte_offset` counts bytes. A name this
+/// tool does not have is refused, because ignoring it returned whole files to
+/// calls that wanted a few lines.
+fn span(args: &Value) -> Result<Span, String> {
+    let known = |key: &String| ARGUMENTS.contains(&key.as_str());
+    if args.as_object().is_some_and(|args| !args.keys().all(known)) {
+        return Err(
+            "read_file takes only path, offset, limit, and byte_offset. To read part of a file, \
+             set offset to its first line and limit to the number of lines."
+                .into(),
+        );
     }
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|error| error.to_string())?;
-    let mut bytes = Vec::new();
-    file.take(limit)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    check_canceled()?;
-    let text = match std::str::from_utf8(&bytes) {
-        Ok(text) => text,
-        Err(error) if error.error_len().is_none() && offset + (bytes.len() as u64) < total => {
-            std::str::from_utf8(&bytes[..error.valid_up_to()]).map_err(|error| error.to_string())?
-        }
-        Err(_) => {
-            return Err(
-                "paged reads require UTF-8 text and an offset at a character boundary".into(),
-            );
-        }
+    let given = |key: &str, min: u64| {
+        args.get(key)
+            .map(|_| number(args, key, min, min, u64::MAX))
+            .transpose()
     };
-    let end = offset + text.len() as u64;
-    if text.is_empty() && offset < total {
-        return Err("file changed while reading; retry from offset 0".into());
+    let start = given("start_line", 0)?.or(given("offset", 0)?);
+    let count = given("line_count", 1)?.or(given("limit", 1)?);
+    // Some models fill in every argument, so a zero or first-line value next
+    // to a real position is not a choice between the two.
+    match (start, given("byte_offset", 0)?) {
+        (Some(start), Some(byte)) if start > 1 && byte > 0 => {
+            Err("use either offset (a line) or byte_offset, not both".into())
+        }
+        (start, Some(offset)) if offset > 0 || start.is_none() => Ok(Span::Bytes {
+            offset,
+            lines: count,
+        }),
+        (None, None) if count.is_none() => Ok(Span::Whole),
+        (start, _) => Ok(Span::Lines {
+            start: start.unwrap_or(1).max(1),
+            count: count.unwrap_or(DEFAULT_LINE_COUNT).min(MAX_LINE_COUNT),
+        }),
     }
-    Ok(json!({"path": path, "offset": offset, "total_bytes": total,
-        "next_offset": (end < total).then_some(end), "content": text}))
 }
 
 pub(in crate::tools) fn read_file_for_model(
@@ -93,11 +95,10 @@ pub(in crate::tools) fn read_file_for_model(
     work_dir: &Path,
     supports_images: bool,
 ) -> ToolOutcome {
-    let byte_page = args.get("offset").is_some() || args.get("limit").is_some();
-    let line_page = args.get("start_line").is_some() || args.get("line_count").is_some();
-    if byte_page && !line_page {
-        return read_page(args, work_dir);
-    }
+    let span = match span(args) {
+        Ok(span) => span,
+        Err(error) => return ToolOutcome::error(error),
+    };
     let path = match str_arg(args, "path") {
         Ok(p) => p,
         Err(e) => return e,
@@ -106,32 +107,67 @@ pub(in crate::tools) fn read_file_for_model(
         Ok(file) => file,
         Err(e) => return ToolOutcome::error(format!("cannot read {path}: {e}")),
     };
-    if !line_page {
-        return read_bounded_file(path, file, supports_images);
-    }
-    match line_range(args)
-        .and_then(|(start, count)| line_page_text(BufReader::new(file), start, count))
-    {
+    let page = match span {
+        Span::Whole => return read_bounded_file(path, file, supports_images),
+        Span::Lines { start, count } => line_page_text(BufReader::new(file), start, count),
+        Span::Bytes { offset, lines } => byte_page_text(file, offset, lines, BYTE_PAGE_BYTES),
+    };
+    match page {
         Ok(text) => ToolOutcome::ok(text),
         Err(error) => ToolOutcome::error(format!("cannot read {path}: {error}")),
     }
 }
 
-/// The lines a page asks for. Models often mix the two paging styles, such as
-/// `start_line` with `limit`, and a call that names a line means lines, so the
-/// byte arguments stand in for whichever line argument is missing.
-fn line_range(args: &Value) -> Result<(u64, u64), String> {
-    let start = if args.get("start_line").is_some() {
-        number(args, "start_line", 1, 1, u64::MAX)?
-    } else {
-        number(args, "offset", 1, 0, u64::MAX)?.max(1)
+/// Up to `size` bytes from `offset`, ending at a character boundary and after
+/// at most `lines` lines.
+fn byte_page_text(
+    mut file: File,
+    offset: u64,
+    lines: Option<u64>,
+    size: u64,
+) -> Result<String, String> {
+    check_canceled()?;
+    let total = file.metadata().map_err(|error| error.to_string())?.len();
+    if offset > total {
+        return Err(format!(
+            "byte_offset {offset} is beyond the file length {total}"
+        ));
+    }
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(size)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    check_canceled()?;
+    let mut text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        Err(error) if error.error_len().is_none() && offset + (bytes.len() as u64) < total => {
+            std::str::from_utf8(&bytes[..error.valid_up_to()]).map_err(|error| error.to_string())?
+        }
+        Err(_) => {
+            return Err(
+                "byte pages require UTF-8 text and a byte_offset at a character boundary".into(),
+            );
+        }
     };
-    let count = if args.get("line_count").is_some() {
-        number(args, "line_count", DEFAULT_LINE_COUNT, 1, MAX_LINE_COUNT)?
+    if text.is_empty() && offset < total {
+        return Err("the file changed while reading; read it again from the start".into());
+    }
+    if let Some(last) = lines.and_then(|lines| usize::try_from(lines - 1).ok())
+        && let Some((newline, _)) = text.match_indices('\n').nth(last)
+    {
+        text = &text[..=newline];
+    }
+    let end = offset + text.len() as u64;
+    let continuation = if end < total {
+        format!("next_byte_offset={end}")
     } else {
-        number(args, "limit", DEFAULT_LINE_COUNT, 1, u64::MAX)?.min(MAX_LINE_COUNT)
+        "EOF".into()
     };
-    Ok((start, count))
+    Ok(format!(
+        "bytes from {offset} of {total}; {continuation}\n\n{text}"
+    ))
 }
 
 fn open_for_read(path: &Path) -> std::io::Result<File> {
@@ -165,20 +201,21 @@ fn line_page_text(reader: impl BufRead, start: u64, count: u64) -> Result<String
     };
     if let Some(offset) = page.cut {
         header.push_str(&format!(
-            "; line {} exceeds the page, continue it with offset={offset}",
+            "; line {} exceeds the page, continue it with byte_offset={offset}",
             page.last
         ));
     }
     match page.next {
-        Some(next) => header.push_str(&format!("; next_start_line={next}")),
+        Some(next) => header.push_str(&format!("; next_offset={next}")),
         None => header.push_str("; EOF"),
     }
     Ok(format!("{header}\n\n{}", page.text))
 }
 
 fn read_line_page(mut reader: impl BufRead, start: u64, count: u64) -> Result<LinePage, String> {
-    let past_end =
-        |lines: u64| format!("start_line {start} is past the end of the file ({lines} lines)");
+    let past_end = |lines: u64| {
+        format!("offset counts lines, and {start} is past the end of the file ({lines} lines)")
+    };
     let mut line = 1;
     let mut offset = 0;
     let mut at_line_start = true;
@@ -349,7 +386,7 @@ fn read_bounded_utf8(path: &str, mut reader: impl Read) -> ToolOutcome {
     let reader = BufReader::new(std::io::Cursor::new(bytes).chain(reader));
     match line_page_text(reader, 1, DEFAULT_LINE_COUNT) {
         Ok(page) => ToolOutcome::ok(format!(
-            "File too large to read at once; continue with start_line.\n{page}"
+            "File too large to read at once; continue with offset.\n{page}"
         )),
         Err(error) => ToolOutcome::error(format!("cannot read {path}: {error}")),
     }
@@ -365,8 +402,12 @@ mod tests {
         super::read_file_for_model(args, Path::new(""), supports_images)
     }
 
-    fn page(args: &Value) -> Result<Value, String> {
-        super::page(args, Path::new(""))
+    /// One byte page of `size` bytes, as its header and its text.
+    fn byte_page(path: &Path, offset: u64, size: u64) -> Result<(String, String), String> {
+        let file = open_for_read(path).map_err(|error| error.to_string())?;
+        let page = byte_page_text(file, offset, None, size)?;
+        let (header, text) = page.split_once("\n\n").expect("header and text");
+        Ok((header.to_string(), text.to_string()))
     }
 
     #[test]
@@ -384,7 +425,7 @@ mod tests {
         assert!(out.content.starts_with("File too large to read at once"));
         assert!(
             out.content
-                .contains("lines 1-400; next_start_line=401\n\n1\tline 1\n")
+                .contains("lines 1-400; next_offset=401\n\n1\tline 1\n")
         );
         assert!(out.content.ends_with("400\tline 400\n"));
         let small = root.write("small.txt", "plain\ntext\n");
@@ -393,21 +434,90 @@ mod tests {
     }
 
     #[test]
-    fn mixed_paging_arguments_mean_lines() {
-        let limit_for_count = line_range(&json!({"start_line": 10, "limit": 5}));
-        assert_eq!(limit_for_count, Ok((10, 5)));
-        let offset_for_start = line_range(&json!({"offset": 7, "line_count": 3}));
-        assert_eq!(offset_for_start, Ok((7, 3)));
-        let zero_offset = line_range(&json!({"offset": 0, "line_count": 3}));
-        assert_eq!(zero_offset, Ok((1, 3)));
+    fn offset_and_limit_count_lines_under_every_name() {
+        let lines = |start, count| Ok(Span::Lines { start, count });
+        assert_eq!(span(&json!({"path": "a"})), Ok(Span::Whole));
+        assert_eq!(span(&json!({"offset": 40, "limit": 120})), lines(40, 120));
+        assert_eq!(span(&json!({"offset": 40})), lines(40, DEFAULT_LINE_COUNT));
+        assert_eq!(span(&json!({"limit": 5})), lines(1, 5));
+        // Zero is a common way to say the start of the file.
+        assert_eq!(span(&json!({"offset": 0, "limit": 80})), lines(1, 80));
         // A byte-sized limit is not an error, only more lines than one page.
-        let large_limit = line_range(&json!({"start_line": 1, "limit": 16384}));
-        assert_eq!(large_limit, Ok((1, MAX_LINE_COUNT)));
-        // The line arguments win when both styles name the same thing.
-        let both =
-            line_range(&json!({"start_line": 2, "offset": 900, "line_count": 4, "limit": 900}));
-        assert_eq!(both, Ok((2, 4)));
-        assert!(line_range(&json!({"line_count": MAX_LINE_COUNT + 1})).is_err());
+        let byte_sized = span(&json!({"offset": 0, "limit": 16384}));
+        assert_eq!(byte_sized, lines(1, MAX_LINE_COUNT));
+        // Models often send integers as text.
+        assert_eq!(
+            span(&json!({"offset": "40", "limit": " 45 "})),
+            lines(40, 45)
+        );
+
+        // The older names still work, alone and mixed, and win over the new.
+        let older = span(&json!({"start_line": 10, "line_count": 5}));
+        assert_eq!(older, lines(10, 5));
+        assert_eq!(span(&json!({"start_line": 10, "limit": 5})), lines(10, 5));
+        assert_eq!(span(&json!({"offset": 7, "line_count": 3})), lines(7, 3));
+        let both = json!({"start_line": 2, "offset": 900, "line_count": 4, "limit": 900});
+        assert_eq!(span(&both), lines(2, 4));
+    }
+
+    #[test]
+    fn only_byte_offset_reads_bytes() {
+        let bytes = |offset, lines| Ok(Span::Bytes { offset, lines });
+        assert_eq!(span(&json!({"byte_offset": 0})), bytes(0, None));
+        assert_eq!(span(&json!({"byte_offset": 900})), bytes(900, None));
+        // `limit` counts lines here too.
+        assert_eq!(
+            span(&json!({"byte_offset": 9, "limit": 2})),
+            bytes(9, Some(2))
+        );
+        // Filled-in defaults do not compete with the position that was meant.
+        let filled = span(&json!({"offset": 1, "byte_offset": 900}));
+        assert_eq!(filled, bytes(900, None));
+        let filled = span(&json!({"offset": 40, "limit": 9, "byte_offset": 0}));
+        assert_eq!(
+            filled,
+            Ok(Span::Lines {
+                start: 40,
+                count: 9
+            })
+        );
+        let both = span(&json!({"offset": 40, "byte_offset": 900})).expect_err("two positions");
+        assert!(both.contains("not both"), "{both}");
+    }
+
+    #[test]
+    fn unusable_arguments_are_refused_instead_of_reading_the_whole_file() {
+        let root = TestDir::new();
+        let path = root.write("lines.txt", "one\ntwo\n");
+        for args in [
+            json!({"path": path, "range": [40, 75]}),
+            json!({"file_path": path}),
+        ] {
+            let out = read_file_for_model(&args, false);
+            assert!(out.is_error, "{}", out.content);
+            assert!(out.content.contains("path, offset, limit, and byte_offset"));
+        }
+        for args in [
+            json!({"offset": "forty"}),
+            json!({"offset": -5}),
+            json!({"limit": 0}),
+            json!({"offset": 1.5}),
+        ] {
+            let error = span(&args).expect_err("not a position");
+            assert!(error.contains("must be an integer of at least"), "{error}");
+        }
+    }
+
+    #[test]
+    fn every_advertised_argument_is_accepted() {
+        let entry = entry();
+        let properties = entry.spec.input_schema["properties"]
+            .as_object()
+            .expect("properties");
+        assert_eq!(properties.len(), 4);
+        for name in properties.keys() {
+            assert!(ARGUMENTS.contains(&name.as_str()), "{name}");
+        }
     }
 
     #[test]
@@ -422,18 +532,17 @@ mod tests {
         let middle = read(json!({"path": path, "start_line": 3, "line_count": 2}));
         assert_eq!(
             middle.content,
-            "lines 3-4; next_start_line=5\n\n3\tline 3\n4\tline 4\n"
+            "lines 3-4; next_offset=5\n\n3\tline 3\n4\tline 4\n"
         );
+        let same = read(json!({"path": path, "offset": 3, "limit": 2}));
+        assert_eq!(same.content, middle.content);
         let tail = read(json!({"path": path, "start_line": 9}));
         assert_eq!(tail.content, "lines 9-10; EOF\n\n9\tline 9\n10\tline 10\n");
         let past = read(json!({"path": path, "start_line": 11}));
         assert!(past.is_error);
         assert!(past.content.contains("past the end of the file (10 lines)"));
         let mixed = read(json!({"path": path, "start_line": 9, "offset": 0, "limit": 1}));
-        assert_eq!(
-            mixed.content,
-            "lines 9-9; next_start_line=10\n\n9\tline 9\n"
-        );
+        assert_eq!(mixed.content, "lines 9-9; next_offset=10\n\n9\tline 9\n");
         let empty = root.write("empty.txt", "");
         assert_eq!(
             read(json!({"path": empty, "start_line": 1})).content,
@@ -452,7 +561,7 @@ mod tests {
         let mut seen = Vec::new();
         loop {
             let out = read_file_for_model(
-                &json!({"path": path, "start_line": start, "line_count": 2000}),
+                &json!({"path": path, "offset": start, "limit": 2000}),
                 false,
             );
             assert!(!out.is_error, "{}", out.content);
@@ -462,7 +571,7 @@ mod tests {
                 let (_, text) = row.split_once('\t').expect("numbered row");
                 seen.push(text.to_string());
             }
-            match header.rsplit_once("next_start_line=") {
+            match header.rsplit_once("next_offset=") {
                 Some((_, next)) => start = next.parse().expect("next line"),
                 None => break,
             }
@@ -475,20 +584,23 @@ mod tests {
         let root = TestDir::new();
         let text = format!("{}\nnext\n", "é".repeat(MAX_PAGE_BYTES));
         let path = root.write("long.txt", &text);
-        let out = read_file_for_model(&json!({"path": path, "start_line": 1}), false);
+        let out = read_file_for_model(&json!({"path": path, "offset": 1}), false);
         assert!(!out.is_error, "{}", out.content);
-        assert!(out.content.contains("next_start_line=2"));
+        assert!(out.content.contains("; next_offset=2\n"));
         let offset = out
             .content
-            .split_once("offset=")
+            .split_once("byte_offset=")
             .and_then(|(_, rest)| rest.split(';').next())
             .and_then(|offset| offset.parse::<usize>().ok())
             .expect("continuation offset");
         let shown = out.content.split_once("\n\n1\t").expect("row").1;
         assert_eq!(shown.trim_end_matches('\n').len(), offset);
-        let rest = page(&json!({"path": path, "offset": offset, "limit": MAX_PAGE_BYTES}))
-            .expect("byte page continues the line");
-        assert!(text[offset..].starts_with(rest["content"].as_str().expect("content")));
+        // The result names the argument that continues the line.
+        let rest = read_file_for_model(&json!({"path": path, "byte_offset": offset}), false);
+        assert!(!rest.is_error, "{}", rest.content);
+        let (header, rest) = rest.content.split_once("\n\n").expect("header and text");
+        assert!(header.contains("; next_byte_offset="), "{header}");
+        assert!(text[offset..].starts_with(rest));
     }
 
     #[cfg(unix)]
@@ -506,7 +618,7 @@ mod tests {
         let out = read_file_for_model(&json!({"path": fifo}), false);
         assert!(out.is_error);
         assert!(out.content.contains("not a regular file"));
-        assert!(page(&json!({"path": fifo, "offset": 0})).is_err());
+        assert!(read_file_for_model(&json!({"path": fifo, "byte_offset": 0}), false).is_error);
     }
 
     #[cfg(windows)]
@@ -516,7 +628,7 @@ mod tests {
             let out = read_file_for_model(&json!({"path": name}), false);
             assert!(out.is_error, "{name}");
             assert!(out.content.contains("device"), "{}", out.content);
-            assert!(page(&json!({"path": name, "offset": 0})).is_err());
+            assert!(read_file_for_model(&json!({"path": name, "byte_offset": 0}), false).is_error);
         }
     }
 
@@ -535,7 +647,7 @@ mod tests {
         assert!(!out.is_error, "{}", out.content);
         assert!(
             out.content
-                .contains("line 1 exceeds the page, continue it with offset=")
+                .contains("line 1 exceeds the page, continue it with byte_offset=")
         );
         assert!(out.content.len() < MAX_PAGE_BYTES + 256);
     }
@@ -582,15 +694,36 @@ mod tests {
     }
 
     #[test]
-    fn byte_pages_are_readable_text_not_json_envelopes() {
+    fn byte_pages_are_readable_text_and_stop_after_limit_lines() {
         let root = TestDir::new();
-        let path = root.write("src/example.rs", "fn example() {}\n");
-        let page = read_page(
-            &json!({"path": path, "offset": 0, "limit": 1024}),
-            Path::new(""),
+        let path = root.write("src/example.rs", "fn one() {}\nfn two() {}\n");
+        let read = |args: Value| read_file_for_model(&args, false).content;
+        assert_eq!(
+            read(json!({"path": path, "byte_offset": 3})),
+            "bytes from 3 of 24; EOF\n\none() {}\nfn two() {}\n"
         );
-        assert!(page.content.contains("\n\nfn example() {}\n"));
-        assert!(!page.content.starts_with('{'));
+        assert_eq!(
+            read(json!({"path": path, "byte_offset": 3, "limit": 1})),
+            "bytes from 3 of 24; next_byte_offset=12\n\none() {}\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_kind_of_read_follows_a_symlink() {
+        let root = TestDir::new();
+        let target = root.write("target.txt", "one\ntwo\n");
+        let link = root.0.join("link.txt");
+        std::os::unix::fs::symlink(target, &link).expect("symlink");
+        for args in [
+            json!({"path": link}),
+            json!({"path": link, "offset": 1}),
+            json!({"path": link, "byte_offset": 0}),
+        ] {
+            let out = read_file_for_model(&args, false);
+            assert!(!out.is_error, "{args}: {}", out.content);
+            assert!(out.content.contains("two\n"), "{args}: {}", out.content);
+        }
     }
 
     #[test]
@@ -601,10 +734,11 @@ mod tests {
         let mut offset = 0;
         let mut output = String::new();
         loop {
-            let result = page(&json!({"path": path, "offset": offset, "limit": 5})).expect("page");
-            output.push_str(result["content"].as_str().expect("content"));
-            match result["next_offset"].as_u64() {
-                Some(next) => {
+            let (header, page) = byte_page(&path, offset, 5).expect("page");
+            output.push_str(&page);
+            match header.rsplit_once("next_byte_offset=") {
+                Some((_, next)) => {
+                    let next = next.parse().expect("next offset");
                     assert!(next > offset);
                     offset = next;
                 }
@@ -612,26 +746,23 @@ mod tests {
             }
         }
         assert_eq!(output, text);
-        assert!(page(&json!({"path": path, "offset": 2})).is_err());
-        assert!(page(&json!({"path": path, "offset": text.len() + 1})).is_err());
-        let eof = page(&json!({"path": path, "offset": text.len()})).expect("EOF");
-        assert_eq!(eof["content"], "");
-        assert!(eof["next_offset"].is_null());
+        assert!(byte_page(&path, 2, 5).is_err());
+        assert!(byte_page(&path, text.len() as u64 + 1, 5).is_err());
+        let (header, rest) = byte_page(&path, text.len() as u64, 5).expect("EOF");
+        assert!(header.ends_with("; EOF"), "{header}");
+        assert_eq!(rest, "");
     }
 
     #[test]
     fn paged_output_preserves_text_and_stays_below_the_output_cap() {
         let root = TestDir::new();
-        let path = root.write("controls", "\0".repeat(MAX_PAGE_BYTES));
-        let outcome = read_file_for_model(
-            &json!({"path": path, "offset": 0, "limit": MAX_PAGE_BYTES}),
-            false,
-        );
+        let path = root.write("controls", "\0".repeat(BYTE_PAGE_BYTES as usize));
+        let outcome = read_file_for_model(&json!({"path": path, "byte_offset": 0}), false);
         assert!(!outcome.is_error, "{}", outcome.content);
         let mut content = outcome.content;
         crate::tools::registry::truncate_result(&mut content);
         let (header, body) = content.split_once("\n\n").expect("page header and body");
         assert!(header.ends_with("EOF"));
-        assert_eq!(body, "\0".repeat(MAX_PAGE_BYTES));
+        assert_eq!(body, "\0".repeat(BYTE_PAGE_BYTES as usize));
     }
 }

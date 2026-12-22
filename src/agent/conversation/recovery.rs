@@ -1,3 +1,6 @@
+//! Saving tool results, and repairing the history after a failed write or an
+//! interrupted `/undo`.
+
 use super::{Conversation, UndoReport};
 use crate::error::Error;
 use crate::provider::Message;

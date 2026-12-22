@@ -1,3 +1,6 @@
+//! Records that let an interrupted `/undo` finish, the last measured context,
+//! and repair of missing tool results.
+
 use serde::{Deserialize, Serialize};
 
 use super::{ContextUsage, PlanState, Session, SessionEvent};

@@ -1,3 +1,5 @@
+//! Streams one model response, with retries and backoff.
+
 use std::time::Duration;
 use std::time::Instant;
 

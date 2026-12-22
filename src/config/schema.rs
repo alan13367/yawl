@@ -1,3 +1,5 @@
+//! The config files as written on disk.
+
 use std::collections::HashMap;
 
 use serde::Deserialize;

@@ -17,8 +17,9 @@ pub(super) fn prepare(directory: &Path, text: &str) -> String {
     let excerpt = bounded(text, EXCERPT_BYTES);
     match crate::tools::save_artifact(directory, "report", "md", text) {
         Ok(path) => format!(
-            "Full report ({} bytes): {}\nUse read_file with this path, offset=0 and limit=16384; continue with next_offset as needed.\n\nOpening excerpt:\n{excerpt}\n[excerpt ends]",
+            "Full report ({} bytes, line count {}): {}\nRead parts of it with read_file, offset and limit.\n\nOpening excerpt:\n{excerpt}\n[excerpt ends]",
             text.len(),
+            text.lines().count(),
             path.display()
         ),
         Err(error) => format!(
@@ -57,7 +58,7 @@ mod tests {
         assert!(first.len() < 2048);
         assert!(first.contains("Summary: evidence follows"));
         assert!(!first.contains("FINAL EVIDENCE"));
-        assert!(first.contains("next_offset"));
+        assert!(first.contains("line count 3"));
         assert_ne!(first, second);
         let paths = fs::read_dir(&directory)
             .expect("report directory")

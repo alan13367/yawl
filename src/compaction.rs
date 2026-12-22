@@ -28,8 +28,13 @@ const SHORTEN_KEEP_RECENT: usize = 30;
 /// print their summaries last, so both ends are worth keeping.
 pub(crate) const SHORTEN_KEEP_CHARS: usize = 300;
 /// Shortening invalidates the prompt cache from the first changed message on,
-/// so it waits until it frees at least this share of the window, in percent.
-const SHORTEN_MIN_RECLAIM_PERCENT: u64 = 10;
+/// and a local server can take minutes to read the rest again. So it waits
+/// until it frees at least this share of the window, in percent: a few large
+/// cuts cost far less time than many small ones.
+const SHORTEN_MIN_RECLAIM_PERCENT: u64 = 25;
+/// The share that is enough once the context is due for compaction, which
+/// invalidates the cache as well and loses more than shortening does.
+const SHORTEN_MIN_RECLAIM_WHEN_DUE_PERCENT: u64 = 10;
 /// Matches the flat image cost in `Message::estimated_tokens`.
 const IMAGE_TOKENS: u64 = 4096;
 
@@ -139,7 +144,8 @@ pub(crate) struct ShortenPlan {
 }
 
 /// A plan to shorten older tool outputs when the context has grown enough and
-/// doing so frees enough to pay for the invalidated prompt cache.
+/// doing so frees enough to pay for the invalidated prompt cache. It settles
+/// for less when that can still avoid a summary.
 pub(crate) fn shorten_plan(
     messages: &[Message],
     context_tokens: u64,
@@ -166,7 +172,12 @@ pub(crate) fn shorten_plan(
             )
         })
         .sum();
-    let minimum = context_window.saturating_mul(SHORTEN_MIN_RECLAIM_PERCENT) / 100;
+    let percent = if should_compact(context_tokens, context_window, compact_threshold) {
+        SHORTEN_MIN_RECLAIM_WHEN_DUE_PERCENT
+    } else {
+        SHORTEN_MIN_RECLAIM_PERCENT
+    };
+    let minimum = context_window.saturating_mul(percent) / 100;
     (reclaimed_tokens >= minimum).then_some(ShortenPlan {
         before,
         reclaimed_tokens,
@@ -658,6 +669,32 @@ mod tests {
             .collect::<Vec<_>>();
         little.insert(0, tool_output("shell", &"x".repeat(2_000)));
         assert_eq!(shorten_plan(&little, 90_000, window, threshold), None);
+    }
+
+    #[test]
+    fn a_smaller_cut_is_enough_only_when_a_summary_would_run_instead() {
+        let window = 100_000;
+        let threshold = 0.85;
+        // Old output worth about 15% of the window, then recent messages.
+        let mut messages = (0..3)
+            .map(|_| tool_output("shell", &"x".repeat(15_600)))
+            .collect::<Vec<_>>();
+        messages.extend((0..SHORTEN_KEEP_RECENT).map(|_| Message::user("recent")));
+
+        for context in [52_000, 84_999] {
+            assert_eq!(shorten_plan(&messages, context, window, threshold), None);
+        }
+        let plan = shorten_plan(&messages, 85_000, window, threshold).expect("plan");
+        assert_eq!(plan.before, 3);
+        assert!(
+            (14_000..16_000).contains(&plan.reclaimed_tokens),
+            "{plan:?}"
+        );
+
+        // Twice as much old output is worth a cut of its own.
+        messages.splice(0..0, messages[..3].to_vec());
+        let plan = shorten_plan(&messages, 52_000, window, threshold).expect("plan");
+        assert_eq!(plan.before, 6);
     }
 
     #[test]

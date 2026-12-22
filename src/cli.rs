@@ -1,3 +1,5 @@
+//! Argument parsing, `--help` text, and output formats.
+
 use std::time::Duration;
 
 pub(super) const HELP: &str = "\

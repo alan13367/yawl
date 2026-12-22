@@ -1,3 +1,5 @@
+//! The transcript as entries, built from replayed messages and live events.
+
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;

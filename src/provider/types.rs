@@ -1,3 +1,5 @@
+//! The provider-neutral protocol: messages, tool specs, requests, and usage.
+
 use std::borrow::Cow;
 use std::sync::Arc;
 

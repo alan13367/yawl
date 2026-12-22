@@ -1,3 +1,6 @@
+//! Reads and writes JSON config files, and resolves `$NAME` references in
+//! provider keys and headers.
+
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;

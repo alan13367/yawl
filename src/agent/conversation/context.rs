@@ -1,3 +1,6 @@
+//! Context size: estimates between provider measurements, and which errors
+//! mean the context limit was reached.
+
 use super::Conversation;
 use crate::error::Error;
 use crate::provider::Message;

@@ -1,3 +1,5 @@
+//! Turns a model spec into a provider and a bare model name.
+
 use super::{Provider, anthropic, codex, openai};
 use crate::config::Config;
 use crate::error::Error;

@@ -1,3 +1,5 @@
+//! Parallel subagents that work on delegated tasks.
+
 mod manager;
 mod names;
 pub(crate) mod presets;

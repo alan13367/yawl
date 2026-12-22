@@ -1,3 +1,5 @@
+//! The crate-wide error type.
+
 use std::fmt;
 
 /// Crate-wide error type. Hand-rolled: the dependency policy excludes

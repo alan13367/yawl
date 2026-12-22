@@ -1,3 +1,6 @@
+//! The effective `Config`, with project or scratch workspace identity and
+//! session scope. Loading, storage, and changes live in child modules.
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};

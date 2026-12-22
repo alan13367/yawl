@@ -124,8 +124,14 @@ pub(super) fn render_call(
         )],
         "read_file" => {
             let path = display_path(string_arg(args, "path").unwrap_or("?"));
+            // In older sessions a bare `offset` was a byte position; their
+            // results start with this header or were JSON.
+            let bytes = output.starts_with("bytes from ") || output.starts_with('{');
             let from = args
-                .and_then(|args| args.get("start_line"))
+                .and_then(|args| {
+                    let offset = args.get("offset").filter(|_| !bytes);
+                    args.get("start_line").or(offset)
+                })
                 .and_then(Value::as_u64)
                 .map_or_else(String::new, |line| format!(" from line {line}"));
             vec![ToolLine::new(

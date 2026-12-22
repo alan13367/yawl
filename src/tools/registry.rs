@@ -745,9 +745,10 @@ mod tests {
             assert_eq!(on_disk.expect("written in the project"), name);
             for args in [
                 json!({"path": "name.txt"}),
-                json!({"path": "name.txt", "offset": 0}),
+                json!({"path": "name.txt", "offset": 1}),
+                json!({"path": "name.txt", "byte_offset": 0}),
             ] {
-                assert!(run(main, "read_file", args).ends_with(name));
+                assert!(run(main, "read_file", args).trim_end().ends_with(name));
             }
             assert_eq!(
                 run(main, "shell", json!({"command": "cat name.txt"})).trim(),

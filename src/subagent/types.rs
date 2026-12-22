@@ -1,3 +1,5 @@
+//! Subagent state, snapshots, and limits.
+
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

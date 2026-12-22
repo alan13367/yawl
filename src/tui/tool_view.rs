@@ -812,6 +812,27 @@ mod tests {
         assert!(saved_file_output("list_files", None, "{broken JSON").is_none());
     }
 
+    #[test]
+    fn read_cards_name_a_first_line_but_not_an_older_byte_offset() {
+        let card = |args: &str, output: &str| {
+            let lines = render("read_file", args, output, false, false, None, 80, false);
+            markdown::strip_ansi(&lines.join("\n"))
+        };
+        let page = "lines 40-41; EOF\n\n40\tone\n41\ttwo\n";
+        for args in [
+            r#"{"path":"a.rs","offset":40,"limit":2}"#,
+            r#"{"path":"a.rs","start_line":40,"line_count":2}"#,
+        ] {
+            assert!(card(args, page).contains("read a.rs from line 40"));
+        }
+        let older = card(
+            r#"{"path":"a.rs","offset":16384,"limit":16384}"#,
+            "bytes from 16384 of 16390; EOF\n\nthe end",
+        );
+        assert!(older.contains("read a.rs"));
+        assert!(!older.contains("from line"), "{older}");
+    }
+
     fn label(id: &str, name: &str, active: bool) -> SubagentLabel {
         SubagentLabel {
             id: id.into(),

@@ -286,7 +286,7 @@ Project sessions live under `~/.yawl/sessions/projects/<project-key>/`; desktop 
 
 Automatic compaction summarizes older conversation near the context limit, at 85% by default, while retaining recent exchanges. `/compact` requests it manually. The full transcript remains in the session log. `/usage` reports input, output, and prompt-cache usage, and how much time went to the model and to tools.
 
-Before that, at about 51% of the context window, Yawl cuts old tool output down to its first and last 300 characters. This needs no model request and loses less than a summary. It leaves the newest 30 messages, skill instructions, your answers to questions, and subagent reports whole, and it waits until it can free at least 10% of the window, because it invalidates the prompt cache once. The model is told it can run the tool again. The full output stays in the session log, but a resumed session shows the shortened form. Turning off `auto_compact` turns this off too.
+Before that, at about 51% of the context window, Yawl cuts old tool output down to its first and last 300 characters. This needs no model request and loses less than a summary. It leaves the newest 30 messages, skill instructions, your answers to questions, and subagent reports whole, and it waits until it can free at least 25% of the window, because each cut invalidates the prompt cache and a local model then has to read most of the conversation again. When the context is already due for a summary, freeing 10% is enough, so a cut can still replace the summary. The model is told it can run the tool again. The full output stays in the session log, but a resumed session shows the shortened form. Turning off `auto_compact` turns this off too.
 
 Images that tools return, such as `browser` screenshots and images read with `read_file`, are handled apart from this. When a tool returns an image, the images from that tool's earlier calls leave the conversation and a note takes their place. A model shown a series of near-identical screenshots can mix them up and keep seeing something it already fixed. Images that arrive together, from one call or from calls made at the same time, all stay, so the model can compare them. Images you attach are always kept. This happens even with `auto_compact` off. The session log keeps every image, but a resumed session shows the note.
 
@@ -361,7 +361,7 @@ Long reports are saved under `~/.yawl/artifacts/subagents/`, with a summary and 
 | --- | --- |
 | `shell` | Run a command, with a 120-second default timeout |
 | `shell_output`, `shell_list`, `shell_stop` | Manage background commands |
-| `read_file` | Read text, line or byte ranges, and supported images |
+| `read_file` | Read text files, ranges of lines, and supported images |
 | `write_file` | Write a file, creating parent directories as needed |
 | `edit_file` | Replace exact text; repeated matches require `replace_all`. `edits` applies several replacements to one file, all or none |
 | `define_tool` | Save a custom tool for later steps and sessions |
@@ -371,7 +371,9 @@ Long reports are saved under `~/.yawl/artifacts/subagents/`, with a summary and 
 
 Use `shell` with `background: true` for servers and watchers so Yawl can track and stop them. Up to eight background commands can run per session; `/ps` opens their dashboard. `shell_stop` asks a command to exit and kills it after two seconds; Windows has no such request, so there it ends the whole process tree at once.
 
-Each command output stream keeps its first and last 32 KiB, so build and test summaries printed last are never lost; a marker shows how much was omitted in between. Large command output is saved under `~/.yawl/artifacts/tool-output/`. The model receives an excerpt and a path for paged reading. These files are removed after 30 days. `edit_file` accepts files up to 16 MiB; use shell tools for larger files.
+Each command output stream keeps its first and last 32 KiB, so build and test summaries printed last are never lost; a marker shows how much was omitted in between. Large command output is saved under `~/.yawl/artifacts/tool-output/`. The model receives an excerpt and a path for paged reading. These files are removed after 30 days.
+
+`read_file` returns text files up to 56 KiB whole and starts larger ones with a numbered first page. Its `offset` and `limit` count lines; `byte_offset` continues a single line too long for one page. Each result names the argument that continues it. `edit_file` accepts files up to 16 MiB; use shell tools for larger files.
 
 Shell and custom-tool results contain stdout, followed by any stderr under a `[stderr]` marker, even when the command succeeds. That way, compiler and linter warnings reach the model. Commands run without a terminal, so password and passphrase prompts from tools such as `ssh`, `sudo`, and `git` fail at once with their error instead of waiting for input; use keys, an agent, or `sudo -n`. On Windows, commands get a hidden console instead. Git prompts and Git Credential Manager dialogs are turned off, but other programs that prompt, such as `ssh` asking for a password, wait until the command times out. A Windows command line holds at most 32,767 characters, so write longer scripts to a file first.
 

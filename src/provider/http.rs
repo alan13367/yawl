@@ -1,3 +1,6 @@
+//! Shared HTTP agent settings, the stall watchdog, and the server-sent event
+//! reader.
+
 use std::cell::RefCell;
 use std::io::{BufRead, Take};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
