@@ -13,6 +13,7 @@ mod checkpoint;
 mod cli;
 mod compaction;
 mod config;
+mod crypto;
 pub mod desktop;
 mod doctor;
 mod error;

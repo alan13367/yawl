@@ -28,6 +28,7 @@ const SLICE: Duration = Duration::from_millis(100);
 /// Builds an agent from `config` whose blocking reads honor cancellation.
 #[cfg(unix)]
 pub(crate) fn cancellable_agent(config: Config) -> ureq::Agent {
+    crate::crypto::install();
     ureq::Agent::with_parts(
         config,
         DefaultConnector::default().chain(Interruptible),
@@ -38,6 +39,7 @@ pub(crate) fn cancellable_agent(config: Config) -> ureq::Agent {
 /// Builds an agent from `config` whose blocking reads honor cancellation.
 #[cfg(windows)]
 pub(crate) fn cancellable_agent(config: Config) -> ureq::Agent {
+    crate::crypto::install();
     ureq::Agent::with_parts(
         config,
         super::ready::connector(),

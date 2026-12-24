@@ -32,6 +32,8 @@ cargo install --path .
 
 This installs the `yawl` command. The [desktop app](#desktop-app) is built separately.
 
+To build without any C code, add `--no-default-features --features graviola`. That uses [Graviola](https://github.com/ctz/graviola) instead of `ring` for encryption and, on x86-64, needs a processor with AVX2.
+
 Run `yawl` to choose a provider and model. Setup uses the same screens as `/connect`, under the Yawl wordmark with a progress line, and you can connect several providers before starting. Use `yawl --setup` to reopen setup or `yawl --doctor` to check and repair configuration. Piped input gets numbered prompts on stderr instead.
 
 On Windows, Yawl needs Windows 10 version 1809 or later and runs in Windows Terminal or the standard console; the mintty window that Git Bash opens is not supported. Shell commands and custom tools run in the bash that comes with [Git for Windows](https://git-scm.com/download/win), so install it first. Yawl finds it through `git.exe` on `PATH` or the standard install folders; set `YAWL_GIT_BASH` to the full path of `bash.exe` to choose another. Paths written as `~/.yawl` below mean `%USERPROFILE%\.yawl`.

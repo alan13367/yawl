@@ -149,7 +149,7 @@ fn download(
     );
     let mut response = agent.get(url).call().map_err(|error| failed(&error))?;
     let mut body = response.body_mut().with_config().limit(size + 1).reader();
-    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut digest = crate::crypto::Sha256::new();
     let mut buffer = vec![0; 64 * 1024];
     let (mut received, mut reported) = (0, None);
     loop {
@@ -177,13 +177,7 @@ fn download(
             progress(percent);
         }
     }
-    let found = digest
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    if found != sha256 {
+    if digest.finish() != sha256 {
         return Err(
             "the downloaded browser does not match its checksum; nothing was installed".into(),
         );

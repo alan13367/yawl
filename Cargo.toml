@@ -8,17 +8,33 @@ license = "MIT"
 repository = "https://github.com/alan13367/yawl"
 exclude = ["Assets/"]
 
+[features]
+default = ["ring"]
+# Runs on every platform, but contains C and assembly.
+ring = ["dep:ring", "ureq/rustls"]
+# Contains no C, for systems without a C compiler. On x86-64 it needs a processor
+# with AVX2. Use it with `--no-default-features`; it wins when both are on.
+graviola = [
+    "dep:graviola",
+    "dep:rustls-graviola",
+    "ureq/rustls-no-provider",
+    "ureq/rustls-webpki-roots",
+]
+
 [dependencies]
 base64 = "0.23"
 # The custom transports use ureq's `unversioned` API, which may break in any
 # minor release, so stay on one minor version and move to the next by hand.
-ureq = { version = "~3.5", features = ["charset"] }
+ureq = { version = "~3.5", default-features = false, features = ["charset", "gzip"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Both are already in the dependency tree through ureq and rustls, so they add
-# no crates. They unpack and check the browser that `--install-browser` fetches.
+# Already in the dependency tree through ureq, so this adds no crates. It
+# unpacks the browser that `--install-browser` fetches.
 flate2 = "1"
-ring = "0.17"
+# One of these does the cryptography; see `[features]`.
+ring = { version = "0.17", optional = true }
+graviola = { version = "0.4.6", optional = true }
+rustls-graviola = { version = "0.4.6", optional = true }
 scraper = { version = "0.27", default-features = false }
 unicode-width = { version = "0.2", default-features = false }
 unicode-segmentation = "1"

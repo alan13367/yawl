@@ -23,6 +23,7 @@ Each source file except the tests opens with a `//!` comment that says what it d
 - `desktop/src/`: the window, drawn with Rune (pinned to a commit). `app.rs` holds its state and actions, `main.rs` the layout, and the other files one part each. `desktop/icon/yawl.png` is made from `yawl.svg`, and `desktop/package-macos.sh` builds `Yawl.app` and `Yawl.dmg`
 - `src/tools/`: `registry.rs` builds each step's tools and dispatches calls, `exec.rs` is the one child-process runner, and each tool has its own file or directory
 - `src/subagent/`, `background.rs`, `cancellation.rs`: subagents, background shells, and interrupt tokens
+- `src/crypto.rs`: the choice between `ring` and `graviola`; nothing else names either
 - `src/text.rs`, `paths.rs`, `terminal_mode.rs`, `trust.rs`, `skills.rs`, `image.rs`: shared helpers
 - `src/skill_export.rs` and `skill_export/SKILL.md`: the skill that teaches other harnesses to call Yawl, which Yawl's own skill discovery skips
 - `README.md`: user-facing behavior and contracts
@@ -35,6 +36,7 @@ Most tests live in `#[cfg(test)]` modules beside their implementation. TUI cross
 cargo fmt --all --check
 cargo test --all-targets
 cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --no-default-features --features graviola -- -D warnings
 (cd desktop && cargo fmt --all --check && cargo test --all-targets && cargo clippy --all-targets -- -D warnings)
 cargo run -- --help
 cargo install --path .
