@@ -427,7 +427,7 @@ Read the implementation and tests before reporting findings.
 
 The model sees skill descriptions and loads instructions as needed. `/skill:NAME [ARGS]` runs a skill directly. Set `disable-model-invocation: true` to make a skill manual-only. `/settings skills add DIR` and `/settings skills remove DIR` manage search directories.
 
-Yawl includes `~/.yawl/AGENTS.md` in model instructions, and `./AGENTS.md` once the project is trusted. Use them for personal and project conventions.
+Yawl includes `/etc/AGENTS.md` and `~/.yawl/AGENTS.md` in model instructions, and `./AGENTS.md` once the project is trusted. Use them for what every agent on the computer has to know, for personal conventions, and for those of the project.
 
 ## Development
 

@@ -36,6 +36,10 @@ pub(crate) struct MainPromptState<'a> {
     pub(crate) project_trusted: bool,
 }
 
+/// What an administrator or the system tells every agent on this computer,
+/// such as how it differs from what models know.
+const SYSTEM_INSTRUCTIONS: &str = "/etc/AGENTS.md";
+
 #[derive(Clone, Copy, Default)]
 struct PromptOptions<'a> {
     subagents: bool,
@@ -44,6 +48,7 @@ struct PromptOptions<'a> {
     web_browsing: bool,
     project_trusted: bool,
     custom_tools: Option<&'a [String]>,
+    system_instructions: Option<&'a str>,
 }
 
 pub(crate) fn build_system_prompt(
@@ -64,6 +69,7 @@ pub(crate) fn build_system_prompt(
             web_browsing,
             project_trusted: state.project_trusted,
             custom_tools: state.custom_tools,
+            system_instructions: Some(SYSTEM_INSTRUCTIONS),
             ..PromptOptions::default()
         },
         None,
@@ -126,6 +132,7 @@ pub(crate) fn build_subagent_system_prompt(
             is_subagent: true,
             web_browsing,
             project_trusted,
+            system_instructions: Some(SYSTEM_INSTRUCTIONS),
             ..PromptOptions::default()
         },
         (!fragment.is_empty()).then_some(fragment.as_str()),
@@ -277,6 +284,10 @@ Tools:
         prompt.push_str(
             "\n\nKeep working until this goal is fully complete; a text reply does not finish it. Then call goal_complete with the final user-facing answer.\n</active_goal>\n",
         );
+    }
+    // From the most general to the most specific, which has the last word.
+    if let Some(path) = options.system_instructions {
+        append_instructions(&mut prompt, "system_instructions", path, Path::new(path));
     }
     append_instructions(
         &mut prompt,
@@ -595,11 +606,14 @@ mod tests {
         assert!(child.contains("global rule"));
         assert!(!child.contains("project rule"));
 
+        let system = global_dir.join("system.md");
+        std::fs::write(&system, "system rule").expect("system instructions");
         let prompt = build_system_prompt_from(
             &project_dir,
             &global_dir,
             PromptOptions {
                 project_trusted: true,
+                system_instructions: system.to_str(),
                 ..PromptOptions::default()
             },
             None,
@@ -613,6 +627,11 @@ mod tests {
             .find("project rule")
             .expect("project instructions should be present");
 
+        let system_position = prompt
+            .find("system rule")
+            .expect("system instructions should be present");
+
+        assert!(system_position < global_position);
         assert!(global_position < project_position);
         assert!(prompt.contains("<global_instructions path=\"~/.yawl/AGENTS.md\">"));
         assert!(prompt.contains("<project_instructions path=\"AGENTS.md\">"));
