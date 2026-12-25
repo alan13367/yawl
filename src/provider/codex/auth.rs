@@ -148,16 +148,17 @@ fn open_device_browser() -> Result<(), String> {
 
 #[cfg(unix)]
 fn open_device_browser() -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    let mut command = std::process::Command::new("open");
-    #[cfg(target_os = "linux")]
-    let mut command = std::process::Command::new("xdg-open");
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    return Err("automatic browser opening is unavailable on this platform".into());
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    command
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    // Whatever it says would end up in the middle of the interface.
+    std::process::Command::new(program)
         .arg(DEVICE_VERIFICATION_URI)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn()
         .map(|_| ())
         .map_err(|error| error.to_string())
