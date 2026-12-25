@@ -373,6 +373,8 @@ Long reports are saved under `~/.yawl/artifacts/subagents/`, with a summary and 
 
 Use `shell` with `background: true` for servers and watchers so Yawl can track and stop them. Up to eight background commands can run per session; `/ps` opens their dashboard. `shell_stop` asks a command to exit and kills it after two seconds; Windows has no such request, so there it ends the whole process tree at once.
 
+On macOS and Linux, `YAWL_SHELL` names another program to run in place of `sh` for every command, including custom tools, `verify_command`, and what you type after `!`. It gets the same arguments (`-c` and the script). Use it to put commands in a sandbox while Yawl itself stays outside, with a script such as `exec my-sandbox -- sh "$@"`. A program that cannot start fails the command, so commands never run without it.
+
 Each command output stream keeps its first and last 32 KiB, so build and test summaries printed last are never lost; a marker shows how much was omitted in between. Large command output is saved under `~/.yawl/artifacts/tool-output/`. The model receives an excerpt and a path for paged reading. These files are removed after 30 days.
 
 `read_file` returns text files up to 56 KiB whole and starts larger ones with a numbered first page. Its `offset` and `limit` count lines; `byte_offset` continues a single line too long for one page. Each result names the argument that continues it. `edit_file` accepts files up to 16 MiB; use shell tools for larger files.

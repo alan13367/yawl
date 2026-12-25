@@ -15,9 +15,17 @@ use std::time::{Duration, Instant};
 
 use super::{ExecResult, Keep, OutputKind, OutputSink, RunOptions, drain_with};
 
+/// The shell to run: `sh`, or what `YAWL_SHELL` names, such as a script that
+/// starts one in a sandbox.
+fn shell_program(named: Option<OsString>) -> OsString {
+    named
+        .filter(|program| !program.is_empty())
+        .unwrap_or_else(|| "sh".into())
+}
+
 /// The shell command for `script`: `sh -c`, with `PATH` replaced when given.
 pub(super) fn shell_command(script: &str, path: Option<&OsStr>) -> std::io::Result<Command> {
-    let mut command = Command::new("sh");
+    let mut command = Command::new(shell_program(std::env::var_os("YAWL_SHELL")));
     command.arg("-c").arg(script);
     if let Some(path) = path {
         command.env("PATH", path);
@@ -281,6 +289,16 @@ fn drain<R: Read + AsRawFd>(
 mod tests {
     use super::super::run_with_timeout;
     use super::*;
+
+    #[test]
+    fn another_shell_can_take_the_place_of_sh() {
+        assert_eq!(shell_program(None), "sh");
+        assert_eq!(shell_program(Some(OsString::new())), "sh");
+        assert_eq!(
+            shell_program(Some("/bin/fenced-sh".into())),
+            "/bin/fenced-sh"
+        );
+    }
 
     #[test]
     fn exit_wait_keeps_the_pid_reserved_until_reaped() -> std::io::Result<()> {
